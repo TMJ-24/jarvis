@@ -1,0 +1,8 @@
+node_modules/
+build/
+.gradle/
+app/build/
+app/src/main/assets/www/
+local.properties
+*.iml
+.idea/
