@@ -9,7 +9,7 @@ const Native = window.Android || null; // bridge from MainActivity (absent in a 
 const LOCAL_MODELS = {
   fast: {
     name: 'Fast (Qwen 2.5, 0.5B)',
-    size: 'about 400 MB',
+    size: 'about 490 MB',
     file: 'qwen2.5-0.5b-instruct-q4_k_m.gguf',
     url: 'https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf',
   },
