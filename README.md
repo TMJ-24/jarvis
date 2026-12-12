@@ -10,6 +10,7 @@ A phone-only personal AI assistant for Android.
   Offline or no key means phone only. You can force either brain with the buttons above the text box.
 - **Sign-in:** local account with a PIN (salted PBKDF2 hash) and optional fingerprint/face unlock through Android BiometricPrompt. Auto-locks in the background.
 - **Voice:** hands-free talk mode using the phone's speech recognition and text-to-speech.
+- **My clone:** share a WhatsApp chat export into Jarvis; Claude writes a style profile (structured output) that both brains use in clone mode and for "Reply as me" drafts.
 - **Memory:** say "remember that …", "what do you remember", or "forget …". Both brains see your memories.
 
 ## How it is built

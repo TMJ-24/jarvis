@@ -2,16 +2,17 @@
 import { Native, settings, saveSettings, account, setAccount } from './store.js';
 import {
   LOCAL_MODELS, CLAUDE_MODELS, mem, chat, local, loadLocal, unloadLocal, currentLocalModel,
-  hasLocalFile, online, cloudAvailable, answer, claudeClient, friendlyClaudeError,
+  hasLocalFile, online, cloudAvailable, answer, claudeClient, friendlyClaudeError, replyAsMe,
 } from './brain.js';
 import { createAccount, changePin, checkPin, lockoutLeft, biometricStatus, biometricUnlock, eraseEverything } from './auth.js';
 import { createVoice, speak, stopSpeaking } from './voice.js';
+import { clone, readExport, readBytes, parseChat, samplesFor, learnStyle } from './clone.js';
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 // ---------- Views ----------
-const VIEWS = ['landing', 'signup', 'lock', 'home', 'chat', 'voice', 'settings'];
+const VIEWS = ['landing', 'signup', 'lock', 'home', 'chat', 'voice', 'settings', 'clone'];
 let current = null, previous = 'home';
 function show(name) {
   if (current && current !== 'voice' && current !== 'lock' && current !== name) previous = current;
@@ -20,13 +21,14 @@ function show(name) {
   if (name === 'home') renderHome();
   if (name === 'chat') { renderChat(); setTimeout(scrollDown, 0); }
   if (name === 'settings') openSettings();
+  if (name === 'clone') renderClone();
 }
 
 // Android back button
 window.jarvisBack = () => {
   if (!$('#dialog').hidden) { closeDialog(); return 'handled'; }
   if (current === 'voice') { closeVoice(); return 'handled'; }
-  if (current === 'chat' || current === 'settings') { show('home'); return 'handled'; }
+  if (current === 'chat' || current === 'settings' || current === 'clone') { show('home'); return 'handled'; }
   if (current === 'signup') { show('landing'); return 'handled'; }
   return 'none';
 };
@@ -174,6 +176,7 @@ function unlock() {
   unlocked = true;
   show(VIEWS.includes(previous) && !['lock', 'voice', 'landing', 'signup'].includes(previous) ? previous : 'home');
   loadLocal();
+  if (pendingShare) { const p = pendingShare; pendingShare = null; window.jarvisSharedFile(p); }
 }
 $('#forgot').onclick = async () => {
   const r = await dialog({
@@ -218,6 +221,7 @@ function renderStatus(override) {
   for (const id of ['#status', '#status2']) $(id).textContent = line;
   const on = local.ready || hasLocalFile() || cloudAvailable();
   for (const id of ['#dot', '#dot2']) $(id).className = 'dot ' + (on ? 'on' : 'off');
+  if (settings.cloneMode && clone.profile) $('#status2').textContent = 'Clone mode on · ' + line;
   $('#slV').textContent = p.v; $('#slA').textContent = p.a; $('#scV').textContent = c.v; $('#scA').textContent = c.a;
 }
 local.onStatus = (override, error) => { renderStatus(override); if (error) toast(error); };
@@ -247,7 +251,7 @@ function renderHome() {
   renderStatus();
 }
 $('#talkBtn').onclick = () => openVoice();
-$('#tTalk').onclick = () => openVoice();
+$('#tClone').onclick = () => show('clone');
 $('#tChat').onclick = () => show('chat');
 $('#recent').onclick = () => show('chat');
 $('#tSet').onclick = () => show('settings');
@@ -520,6 +524,128 @@ $('#delBtn').onclick = async () => {
   if (!r.value) return;
   await unloadLocal(); Native.deleteModel(currentLocalModel().file); renderDownload(); renderStatus();
 };
+
+// ---------- My clone ----------
+let parsed = null, chosenMe = null, pendingShare = null;
+const lines = (id) => $(id).value.split('\n').map((x) => x.trim()).filter(Boolean);
+
+function renderClone() {
+  const d = clone.data;
+  const p = clone.profile;
+  $('#sources').textContent = d?.sources?.length
+    ? `Learned from ${d.sources.length} chat${d.sources.length > 1 ? 's' : ''} (${d.sources.reduce((a, x) => a + x.mine, 0)} of your messages). Share another chat to teach it more.`
+    : '';
+  for (const id of ['#profileCard', '#tryCard', '#modeCard']) $(id).hidden = !p;
+  if (p) {
+    $('#pSummary').value = p.summary;
+    $('#pStyle').value = p.style.join('\n');
+    $('#pPhrases').value = p.phrases.join('\n');
+    $('#pAbout').value = p.about.join('\n');
+    renderExamples();
+    $('#cloneMode').checked = !!settings.cloneMode;
+  }
+}
+function renderExamples() {
+  const box = $('#pExamples');
+  box.innerHTML = '';
+  clone.profile.examples.forEach((e, i) => {
+    const d = document.createElement('div'); d.className = 'ex';
+    d.innerHTML = `<div class="t">${esc(e.them || '')}</div><div>${esc(e.me)}</div>`;
+    const b = document.createElement('button'); b.className = 'link red'; b.textContent = 'Remove'; b.style.minHeight = '36px';
+    b.onclick = () => { clone.profile.examples.splice(i, 1); clone.save(); renderExamples(); };
+    d.appendChild(b); box.appendChild(d);
+  });
+}
+
+function showSenders(text, name) {
+  parsed = parseChat(text);
+  if (parsed.senders.length === 0) { toast('That file doesn\'t look like a WhatsApp chat export.'); return; }
+  parsed.name = name;
+  const myName = account()?.name?.toLowerCase();
+  chosenMe = clone.data?.me && parsed.senders.some((x) => x.name === clone.data.me) ? clone.data.me
+    : parsed.senders.find((x) => myName && x.name.toLowerCase().startsWith(myName))?.name || null;
+  $('#whoInfo').textContent = `Found ${parsed.msgs.length} messages from ${parsed.senders.length} people in "${name}".`;
+  const list = $('#whoList'); list.innerHTML = '';
+  for (const sn of parsed.senders.slice(0, 8)) {
+    const b = document.createElement('button');
+    b.innerHTML = `<span>${esc(sn.name)}</span><span class="small">${sn.count} messages</span>`;
+    b.classList.toggle('sel', sn.name === chosenMe);
+    b.onclick = () => { chosenMe = sn.name; list.querySelectorAll('button').forEach((x) => x.classList.toggle('sel', x === b)); $('#learnBtn').disabled = false; };
+    list.appendChild(b);
+  }
+  $('#learnBtn').disabled = !chosenMe;
+  $('#learnErr').textContent = '';
+  $('#whoCard').hidden = false;
+  $('#whoCard').scrollIntoView({ behavior: 'smooth' });
+}
+
+window.jarvisSharedFile = async (info) => {
+  if (!info) return;
+  if (account() && !unlocked) { pendingShare = info; return; }
+  if (!account()) { toast('Set up Jarvis first, then share the chat again.'); return; }
+  if (info.error) { toast('Could not read that file: ' + info.error); return; }
+  show('clone');
+  try { showSenders(await readExport(info.url, info.name), info.name); }
+  catch (e) { toast(e.message || 'Could not read that file.'); }
+};
+$('#pickFile').onclick = () => $('#fileIn').click();
+$('#fileIn').onchange = async (e) => {
+  const f = e.target.files[0]; if (!f) return;
+  try { showSenders(readBytes(new Uint8Array(await f.arrayBuffer()), f.name), f.name); }
+  catch (err) { toast(err.message || 'Could not read that file.'); }
+  e.target.value = '';
+};
+
+$('#learnBtn').onclick = async () => {
+  if (!chosenMe || !parsed) return;
+  const err = (m) => { $('#learnErr').textContent = m; };
+  if (!settings.apiKey) return err('Learning uses Claude. Add your Claude key in Settings first.');
+  if (!online()) return err('You\'re offline. Learning needs internet for a minute.');
+  const { samples, mine } = samplesFor(parsed.msgs, chosenMe);
+  if (mine < 15) return err(`Only ${mine} of your messages are in this chat. Pick a chat where you've written more (50+ is best).`);
+  const btn = $('#learnBtn'); btn.disabled = true; btn.textContent = 'Claude is studying your style…'; err('');
+  try {
+    const profile = await learnStyle(claudeClient(), { me: chosenMe, samples, existing: clone.profile });
+    const sources = [...(clone.data?.sources || []), { name: parsed.name, mine, at: Date.now() }];
+    clone.data = { profile, sources, me: chosenMe };
+    clone.save();
+    $('#whoCard').hidden = true; parsed = null;
+    renderClone();
+    toast('Your clone learned your style. Check the profile below.');
+    $('#profileCard').scrollIntoView({ behavior: 'smooth' });
+  } catch (e) {
+    console.error(e);
+    err(e.status ? friendlyClaudeError(e) : 'Learning failed: ' + (e.message || e));
+  } finally { btn.disabled = false; btn.textContent = 'Teach my clone'; }
+};
+$('#saveProfile').onclick = () => {
+  const p = clone.profile;
+  Object.assign(p, { summary: $('#pSummary').value.trim(), style: lines('#pStyle'), phrases: lines('#pPhrases'), about: lines('#pAbout') });
+  clone.save(); toast('Profile saved.');
+};
+$('#tryBtn').onclick = async () => {
+  const msg = $('#tryIn').value.trim(); if (!msg) return;
+  const btn = $('#tryBtn'); btn.disabled = true; btn.textContent = 'Writing…';
+  $('#tryOut').hidden = false; $('#tryOut').textContent = '…'; $('#tryCopy').hidden = true;
+  const r = await replyAsMe(msg, (t) => { $('#tryOut').textContent = t; });
+  $('#tryOut').textContent = r.text;
+  $('#tryCopy').hidden = r.via === 'system';
+  btn.disabled = false; btn.textContent = 'Write my reply';
+};
+$('#tryCopy').onclick = async () => {
+  try { await navigator.clipboard.writeText($('#tryOut').textContent); toast('Copied. Paste it into WhatsApp.'); }
+  catch { toast('Couldn\'t copy. Press and hold the text to copy it.'); }
+};
+$('#cloneMode').onchange = (e) => {
+  settings.cloneMode = e.target.checked; saveSettings();
+  toast(e.target.checked ? 'Clone mode on. Jarvis now talks as you.' : 'Clone mode off. Jarvis is Jarvis again.');
+};
+$('#delClone').onclick = async () => {
+  const r = await dialog({ title: 'Delete your clone profile?', body: 'Jarvis forgets your style. Your chats and memories are kept.', actions: [{ label: 'Delete profile', kind: 'danger', value: 'y' }, { label: 'Cancel', kind: 'ghost', value: null }] });
+  if (!r.value) return;
+  clone.data = null; clone.save(); settings.cloneMode = false; saveSettings(); renderClone();
+};
+$('#cloneBack').onclick = () => show('home');
 
 // ---------- Start ----------
 buildKeypad();

@@ -149,6 +149,19 @@ input[type=text],input[type=password],input[type=tel],select{width:100%;min-heig
 #memList li{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:6px 0;border-top:1px solid var(--line)}
 #memList li:first-child{border-top:0}
 
+/* clone */
+#v-clone .card{margin:0 16px 14px}
+#v-clone .card p{color:var(--muted);font-size:14px;margin-bottom:8px}
+textarea.field{width:100%;min-height:96px;padding:10px 14px;border-radius:12px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font:inherit;font-size:16px;resize:vertical}
+ol.steps{margin:6px 0 4px;padding-left:22px;color:var(--ink)}ol.steps li{margin:4px 0}
+.who{display:grid;gap:8px;margin-top:8px}
+.who button{min-height:50px;border-radius:12px;border:1px solid var(--line);background:var(--bg);text-align:left;padding:0 14px;display:flex;justify-content:space-between;align-items:center}
+.who button.sel{border-color:var(--accent);background:#123a37}
+.ex{border-top:1px solid var(--line);padding:8px 0;font-size:14px}.ex:first-child{border-top:0}
+.ex .t{color:var(--muted)}
+.out{background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin-top:12px;white-space:pre-wrap}
+.badge{display:inline-block;font-size:12px;padding:2px 8px;border-radius:10px;background:#123a37;color:var(--accent);margin-left:6px;vertical-align:middle}
+
 /* toast & dialog */
 #toast{position:fixed;left:16px;right:16px;bottom:calc(env(safe-area-inset-bottom) + 100px);background:#26323b;padding:12px 14px;border-radius:12px;text-align:center;z-index:30}
 #dialog{position:fixed;inset:0;background:#000a;display:flex;align-items:flex-end;justify-content:center;z-index:20;padding:16px}
@@ -170,6 +183,8 @@ input[type=text],input[type=password],input[type=tel],select{width:100%;min-heig
   <symbol id="i-finger" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6.5 6.5A7.5 7.5 0 0 1 19.5 11v2M4.5 10.5A7.5 7.5 0 0 1 5 9M8 20a14 14 0 0 1-1.5-7 5.5 5.5 0 0 1 11 0v1M12 13v1a14 14 0 0 0 2 7M9.5 13a2.5 2.5 0 0 1 5 0M17.5 17.5a17 17 0 0 1-.5 3.5"/></symbol>
   <symbol id="i-del" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M9 5h11v14H9l-6-7z"/><path d="M13 9l4 6M17 9l-4 6"/></symbol>
   <symbol id="i-offline" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/></symbol>
   <symbol id="i-cloud" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M7 18a5 5 0 1 1 1-9.9A6 6 0 0 1 19 10a4 4 0 0 1-1 8z"/></symbol>
 </svg>
 
@@ -243,7 +258,7 @@ input[type=text],input[type=password],input[type=tel],select{width:100%;min-heig
     </div>
     <div class="tiles">
       <button class="tile" id="tChat"><span class="ic"><svg><use href="#i-chat"/></svg></span>Chat</button>
-      <button class="tile" id="tTalk"><span class="ic"><svg><use href="#i-mic"/></svg></span>Talk</button>
+      <button class="tile" id="tClone"><span class="ic"><svg><use href="#i-user"/></svg></span>My clone</button>
       <button class="tile" id="tMem"><span class="ic"><svg><use href="#i-brain"/></svg></span>Memories</button>
       <button class="tile" id="tSet"><span class="ic"><svg><use href="#i-gear"/></svg></span>Settings</button>
     </div>
@@ -338,6 +353,65 @@ input[type=text],input[type=password],input[type=tel],select{width:100%;min-heig
       <button id="resetAll" class="btn danger inline">Reset Jarvis</button>
     </div>
     <p class="small" style="text-align:center;padding:4px 0 24px" id="ver">Jarvis</p>
+  </div>
+</section>
+
+
+<!-- My clone -->
+<section class="view" id="v-clone" hidden>
+  <div class="hdr"><button class="icon" id="cloneBack" aria-label="Back"><svg><use href="#i-back"/></svg></button><div class="grow"><b>My clone</b></div></div>
+  <div class="scroll" style="padding-top:14px">
+    <div class="card">
+      <h3>Teach it from your chats</h3>
+      <p>Jarvis learns how you write from a WhatsApp chat you export. The more of your messages it sees, the more it sounds like you.</p>
+      <ol class="steps">
+        <li>Open WhatsApp and a chat where you talk a lot.</li>
+        <li>Tap ⋮ (top right), then More, then Export chat.</li>
+        <li>Choose <b>Without media</b>, then pick <b>Jarvis</b>.</li>
+      </ol>
+      <p class="small" style="margin-top:8px">Already saved the file? <button class="link" id="pickFile" style="min-height:32px">Choose it here</button></p>
+      <input type="file" id="fileIn" hidden>
+      <p class="small" id="sources"></p>
+    </div>
+
+    <div class="card" id="whoCard" hidden>
+      <h3>Which one is you?</h3>
+      <p id="whoInfo"></p>
+      <div class="who" id="whoList"></div>
+      <p class="small" style="margin-top:12px">To learn, Jarvis sends your messages (and the message you were replying to) to Claude using your key. Nothing is shared anywhere else. It usually costs a few US cents.</p>
+      <div class="err" id="learnErr" role="alert"></div>
+      <button class="btn" id="learnBtn" disabled>Teach my clone</button>
+    </div>
+
+    <div class="card" id="profileCard" hidden>
+      <h3>Your clone profile</h3>
+      <p>This is what Jarvis learned. Fix anything that's off, then tap Save.</p>
+      <label for="pSummary">How you come across</label>
+      <textarea class="field" id="pSummary"></textarea>
+      <label for="pStyle">How you write (one per line)</label>
+      <textarea class="field" id="pStyle" style="min-height:140px"></textarea>
+      <label for="pPhrases">Words and phrases you use (one per line)</label>
+      <textarea class="field" id="pPhrases"></textarea>
+      <label for="pAbout">About you (one per line)</label>
+      <textarea class="field" id="pAbout"></textarea>
+      <label>Example replies</label>
+      <div id="pExamples"></div>
+      <button class="btn inline" id="saveProfile">Save profile</button>
+    </div>
+
+    <div class="card" id="tryCard" hidden>
+      <h3>Reply as me</h3>
+      <p>Paste a message someone sent you. Your clone drafts the reply.</p>
+      <textarea class="field" id="tryIn" placeholder="Paste their message here"></textarea>
+      <button class="btn inline" id="tryBtn">Write my reply</button>
+      <div class="out" id="tryOut" hidden></div>
+      <button class="btn ghost inline" id="tryCopy" hidden>Copy reply</button>
+    </div>
+
+    <div class="card" id="modeCard" hidden>
+      <div class="row"><span><b>Clone mode</b><br><span class="small">Jarvis talks as you in chat and voice</span></span><input type="checkbox" class="switch" id="cloneMode" aria-label="Clone mode"></div>
+      <button class="btn danger inline" id="delClone">Delete clone profile</button>
+    </div>
   </div>
 </section>
 

@@ -1,7 +1,8 @@
 // Jarvis brains: on-device model (wllama / llama.cpp), Claude, the router between them, and memories.
 import { Wllama } from '@wllama/wllama';
 import Anthropic from '@anthropic-ai/sdk';
-import { Native, settings, saveSettings, load, save, account } from './store.js';
+import { Native, settings, load, save, account } from './store.js';
+import { clone, clonePrompt } from './clone.js';
 
 export const LOCAL_MODELS = {
   fast: {
@@ -35,17 +36,19 @@ export const chat = {
 
 function systemPrompt({ forLocal, voice }) {
   const now = new Date();
+  const name = account()?.name || settings.name;
+  const cloneOn = settings.cloneMode && clone.profile;
   const lines = [
-    'You are Jarvis, a friendly, capable personal assistant living on the user\'s Android phone.',
+    cloneOn ? `You are ${name || 'the user'}'s digital clone, living in their Jarvis app.` : 'You are Jarvis, a friendly, capable personal assistant living on the user\'s Android phone.',
     'Answer clearly and briefly. Use plain language. Prefer short paragraphs over long lists.',
     `Current local date and time: ${now.toLocaleString()}.`,
   ];
-  const name = account()?.name || settings.name;
   if (name) lines.push(`The user's name is ${name}.`);
   if (mem.list.length) {
     lines.push('Things the user asked you to remember:');
     for (const m of mem.list.slice(-30)) lines.push('- ' + m.text);
   }
+  if (cloneOn) lines.push(clonePrompt(name, clone.profile, { compact: forLocal }));
   if (voice) lines.push('This is a spoken conversation: reply in one to three short sentences, with no lists, headings, markdown or emoji.');
   if (forLocal) lines.push('If you do not know something or it needs current information, say "I\'m not sure" rather than guessing.');
   return lines.join('\n');
@@ -98,7 +101,7 @@ export async function unloadLocal() {
 async function askLocal(messages, onText, opts) {
   let text = '';
   await local.wllama.createChatCompletion({
-    messages: [{ role: 'system', content: systemPrompt({ forLocal: true, voice: opts.voice }) }, ...tail(messages, 6)],
+    messages: [{ role: 'system', content: opts.system?.(true) || systemPrompt({ forLocal: true, voice: opts.voice }) }, ...tail(messages, 6)],
     max_tokens: opts.voice ? 160 : 400,
     temperature: 0.6, top_k: 40, top_p: 0.9,
     stream: true,
@@ -120,7 +123,7 @@ async function askClaude(messages, onText, opts) {
   const params = {
     model,
     max_tokens: opts.voice ? 2000 : 64000,
-    system: systemPrompt({ forLocal: false, voice: opts.voice }),
+    system: opts.system?.(false) || systemPrompt({ forLocal: false, voice: opts.voice }),
     output_config: { effort: opts.voice ? 'low' : model === 'claude-opus-5-5' ? 'medium' : 'low' },
     messages: tail(messages, 20),
   };
@@ -239,4 +242,21 @@ export async function answer(q, ui, opts = {}) {
       : e.message === 'local-unavailable' ? setupHint() : 'Something went wrong: ' + e.message;
     return done(msg, 'system');
   }
+}
+
+/** Drafts a reply to someone else's message, written as the user. Not added to chat history. */
+export async function replyAsMe(message, onText) {
+  const name = account()?.name || settings.name || 'me';
+  const sys = (compact) => [
+    `You draft replies for ${name}. Reply exactly as ${name} would, using their style. Output only the reply text, nothing else.`,
+    clonePrompt(name, clone.profile, { compact }),
+    mem.list.length ? 'Things to remember:\n- ' + mem.list.slice(-20).map((m) => m.text).join('\n- ') : '',
+  ].filter(Boolean).join('\n\n');
+  const msgs = [{ role: 'user', content: `Someone sent me this message:\n"""\n${message}\n"""\nWrite my reply.` }];
+  if (cloudAvailable()) {
+    try { return { text: await askClaude(msgs, onText, { system: sys }), via: 'cloud' }; }
+    catch (e) { if (!(await loadLocal())) return { text: friendlyClaudeError(e), via: 'system' }; }
+  }
+  if (await loadLocal()) return { text: await askLocal(msgs, onText, { system: sys }), via: 'local' };
+  return { text: setupHint(), via: 'system' };
 }

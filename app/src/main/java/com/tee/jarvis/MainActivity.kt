@@ -1,6 +1,10 @@
 package com.tee.jarvis
 
 import android.Manifest
+import android.provider.OpenableColumns
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import androidx.core.content.IntentCompat
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -48,6 +52,55 @@ class MainActivity : AppCompatActivity() {
     private var netCallback: ConnectivityManager.NetworkCallback? = null
     private var recognizer: SpeechRecognizer? = null
     private var pendingListen = false
+    private var pageLoaded = false
+    private var pendingShare: JSONObject? = null
+    private var fileCallback: ValueCallback<Array<Uri>>? = null
+
+    private val sharedDir: File by lazy { File(cacheDir, "shared").apply { mkdirs() } }
+
+    // "Choose file" buttons in the page open Android's file picker.
+    private val filePicker = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        fileCallback?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(res.resultCode, res.data))
+        fileCallback = null
+    }
+
+    /** Copies a file shared into Jarvis (e.g. a WhatsApp chat export) and hands it to the page. */
+    private fun handleShare(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_SEND) return
+        val uri = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+        val text = intent.getStringExtra(Intent.EXTRA_TEXT)
+        Thread {
+            try {
+                sharedDir.listFiles()?.forEach { it.delete() }
+                val name: String
+                val out: File
+                if (uri != null) {
+                    var display = "chat.txt"
+                    contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) c.getString(0)?.let { display = it }
+                    }
+                    name = File(display).name.replace(Regex("[^A-Za-z0-9._ -]"), "_")
+                    out = File(sharedDir, name)
+                    contentResolver.openInputStream(uri)?.use { input -> out.outputStream().use { input.copyTo(it) } }
+                } else if (!text.isNullOrBlank()) {
+                    name = "shared.txt"
+                    out = File(sharedDir, name)
+                    out.writeText(text)
+                } else return@Thread
+                val info = JSONObject().put("name", name).put("url", "/shared/" + Uri.encode(name)).put("size", out.length())
+                runOnUiThread {
+                    if (pageLoaded) emit("jarvisSharedFile", info) else pendingShare = info
+                }
+            } catch (e: Exception) {
+                emit("jarvisSharedFile", JSONObject().put("error", e.message ?: "could not read the shared file"))
+            }
+        }.start()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleShare(intent)
+    }
 
     // Asks for the microphone the first time voice is used.
     private val micPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -171,6 +224,12 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val sharedHandler = WebViewAssetLoader.PathHandler { path ->
+        val f = File(sharedDir, File(Uri.decode(path)).name)
+        if (!f.isFile) null
+        else WebResourceResponse("application/octet-stream", null, 200, "OK", isolationHeaders, FileInputStream(f))
+    }
+
     private val modelHandler = WebViewAssetLoader.PathHandler { path ->
         val f = File(modelDir, File(Uri.decode(path)).name)
         if (!f.isFile) {
@@ -189,6 +248,7 @@ class MainActivity : AppCompatActivity() {
         val loader = WebViewAssetLoader.Builder()
             .addPathHandler("/assets/", assetHandler)
             .addPathHandler("/model/", modelHandler)
+            .addPathHandler("/shared/", sharedHandler)
             .build()
 
         web = WebView(this)
@@ -204,12 +264,33 @@ class MainActivity : AppCompatActivity() {
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
                 loader.shouldInterceptRequest(request.url)
 
+            override fun onPageFinished(view: WebView, url: String) {
+                pageLoaded = true
+                pendingShare?.let { emit("jarvisSharedFile", it) }
+                pendingShare = null
+            }
+
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val url = request.url
                 if (url.host == "appassets.androidplatform.net") return false
                 // Open outside links (like console.anthropic.com) in the phone's browser.
                 startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, url))
                 return true
+            }
+        }
+        web.webChromeClient = object : WebChromeClient() {
+            override fun onShowFileChooser(
+                view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams,
+            ): Boolean {
+                fileCallback?.onReceiveValue(null)
+                fileCallback = callback
+                return try {
+                    filePicker.launch(params.createIntent())
+                    true
+                } catch (e: Exception) {
+                    fileCallback = null
+                    false
+                }
             }
         }
         web.addJavascriptInterface(Bridge(), "Android")
@@ -227,6 +308,7 @@ class MainActivity : AppCompatActivity() {
         })
 
         watchNetwork()
+        handleShare(intent)
     }
 
     private fun watchNetwork() {
