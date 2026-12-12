@@ -1,6 +1,18 @@
 package com.tee.jarvis
 
+import android.Manifest
 import android.annotation.SuppressLint
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.speech.tts.UtteranceProgressListener
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK
+import androidx.biometric.BiometricPrompt
+import androidx.core.content.ContextCompat
 import android.app.DownloadManager
 import android.content.Context
 import android.net.ConnectivityManager
@@ -34,6 +46,97 @@ class MainActivity : AppCompatActivity() {
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var netCallback: ConnectivityManager.NetworkCallback? = null
+    private var recognizer: SpeechRecognizer? = null
+    private var pendingListen = false
+
+    // Asks for the microphone the first time voice is used.
+    private val micPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted && pendingListen) startListeningNow()
+        else if (!granted) emit("jarvisVoiceEvent", JSONObject().put("type", "error").put("code", "permission"))
+        pendingListen = false
+    }
+
+    /** Calls window.<fn>(json) in the page. */
+    private fun emit(fn: String, data: JSONObject) {
+        runOnUiThread {
+            web.evaluateJavascript("window.$fn && window.$fn($data)", null)
+        }
+    }
+
+    private fun voiceEvent(type: String) = JSONObject().put("type", type)
+
+    private fun startListeningNow() {
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            emit("jarvisVoiceEvent", voiceEvent("error").put("code", "unavailable"))
+            return
+        }
+        tts?.stop()
+        recognizer?.destroy()
+        val r = SpeechRecognizer.createSpeechRecognizer(this)
+        recognizer = r
+        var lastLevel = 0L
+        r.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) = emit("jarvisVoiceEvent", voiceEvent("ready"))
+            override fun onBeginningOfSpeech() = emit("jarvisVoiceEvent", voiceEvent("speaking"))
+            override fun onRmsChanged(rmsdB: Float) {
+                val now = System.currentTimeMillis()
+                if (now - lastLevel > 80) {
+                    lastLevel = now
+                    emit("jarvisVoiceEvent", voiceEvent("level").put("value", rmsdB.toDouble()))
+                }
+            }
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() = emit("jarvisVoiceEvent", voiceEvent("end"))
+            override fun onError(error: Int) = emit("jarvisVoiceEvent", voiceEvent("error").put("code", error.toString()))
+            override fun onResults(results: Bundle?) {
+                val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull() ?: ""
+                emit("jarvisVoiceEvent", voiceEvent("final").put("text", text))
+            }
+            override fun onPartialResults(partial: Bundle?) {
+                val text = partial?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull() ?: ""
+                if (text.isNotEmpty()) emit("jarvisVoiceEvent", voiceEvent("partial").put("text", text))
+            }
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+        })
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, !isOnlineNow())
+        r.startListening(intent)
+    }
+
+    private fun isOnlineNow(): Boolean {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }
+
+    private fun speakNow(text: String) {
+        val engine = tts ?: return
+        engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jarvis-" + System.currentTimeMillis())
+    }
+
+    private fun ensureTts(then: () -> Unit) {
+        if (tts != null && ttsReady) { then(); return }
+        if (tts != null) return
+        tts = TextToSpeech(this) { status ->
+            ttsReady = status == TextToSpeech.SUCCESS
+            if (ttsReady) {
+                tts?.language = Locale.getDefault()
+                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) = emit("jarvisVoiceEvent", voiceEvent("talking"))
+                    override fun onDone(utteranceId: String?) = emit("jarvisVoiceEvent", voiceEvent("spoken"))
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) = emit("jarvisVoiceEvent", voiceEvent("spoken"))
+                })
+                then()
+            } else {
+                emit("jarvisVoiceEvent", voiceEvent("spoken"))
+            }
+        }
+    }
 
     private val modelDir: File by lazy {
         File(getExternalFilesDir(null) ?: filesDir, "models").apply { mkdirs() }
@@ -116,9 +219,9 @@ class MainActivity : AppCompatActivity() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 web.evaluateJavascript(
-                    "(function(){var s=document.getElementById('sheet');if(s&&!s.hidden){document.getElementById('closeSettings').click();return 'closed';}return 'none';})()"
+                    "(window.jarvisBack ? window.jarvisBack() : 'none')"
                 ) { r ->
-                    if (r?.contains("closed") != true) finish()
+                    if (r?.contains("handled") != true) finish()
                 }
             }
         })
@@ -148,6 +251,7 @@ class MainActivity : AppCompatActivity() {
             (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).unregisterNetworkCallback(it)
         }
         tts?.shutdown()
+        recognizer?.destroy()
         web.destroy()
         super.onDestroy()
     }
@@ -242,24 +346,71 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun speak(text: String) {
-            runOnUiThread {
-                if (tts == null) {
-                    tts = TextToSpeech(this@MainActivity) { status ->
-                        ttsReady = status == TextToSpeech.SUCCESS
-                        if (ttsReady) {
-                            tts?.language = Locale.getDefault()
-                            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jarvis")
-                        }
-                    }
-                } else if (ttsReady) {
-                    tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jarvis")
-                }
-            }
+            runOnUiThread { ensureTts { speakNow(text) } }
         }
 
         @JavascriptInterface
         fun stopSpeaking() {
             runOnUiThread { tts?.stop() }
+        }
+
+        @JavascriptInterface
+        fun voiceAvailable(): Boolean = SpeechRecognizer.isRecognitionAvailable(this@MainActivity)
+
+        @JavascriptInterface
+        fun startListening() {
+            runOnUiThread {
+                if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO)
+                    == PackageManager.PERMISSION_GRANTED) {
+                    startListeningNow()
+                } else {
+                    pendingListen = true
+                    micPermission.launch(Manifest.permission.RECORD_AUDIO)
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun stopListening() {
+            runOnUiThread { recognizer?.stopListening() }
+        }
+
+        @JavascriptInterface
+        fun cancelListening() {
+            runOnUiThread { recognizer?.cancel() }
+        }
+
+        /** "ok", "none_enrolled" (no fingerprint/face set up in phone settings) or "unsupported". */
+        @JavascriptInterface
+        fun biometricStatus(): String =
+            when (BiometricManager.from(this@MainActivity).canAuthenticate(BIOMETRIC_WEAK)) {
+                BiometricManager.BIOMETRIC_SUCCESS -> "ok"
+                BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> "none_enrolled"
+                else -> "unsupported"
+            }
+
+        /** Shows the phone's own fingerprint / face unlock sheet. Result goes to window.jarvisAuthResult. */
+        @JavascriptInterface
+        fun authenticate(title: String, subtitle: String) {
+            runOnUiThread {
+                val prompt = BiometricPrompt(this@MainActivity, ContextCompat.getMainExecutor(this@MainActivity),
+                    object : BiometricPrompt.AuthenticationCallback() {
+                        override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) =
+                            emit("jarvisAuthResult", JSONObject().put("ok", true))
+                        override fun onAuthenticationError(errorCode: Int, errString: CharSequence) =
+                            emit("jarvisAuthResult", JSONObject().put("ok", false)
+                                .put("code", errorCode).put("message", errString.toString()))
+                        // onAuthenticationFailed = one bad try; the sheet stays open, so nothing to do.
+                    })
+                val info = BiometricPrompt.PromptInfo.Builder()
+                    .setTitle(title)
+                    .setSubtitle(subtitle)
+                    .setAllowedAuthenticators(BIOMETRIC_WEAK)
+                    .setNegativeButtonText("Use PIN")
+                    .setConfirmationRequired(false)
+                    .build()
+                prompt.authenticate(info)
+            }
         }
     }
 }

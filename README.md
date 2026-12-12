@@ -8,6 +8,8 @@ A phone-only personal AI assistant for Android.
 - **Router:** Auto mode sends short, simple questions to the phone and long, "explain / write / plan",
   or time-sensitive ones to Claude. If the phone brain says it isn't sure, Jarvis asks Claude.
   Offline or no key means phone only. You can force either brain with the buttons above the text box.
+- **Sign-in:** local account with a PIN (salted PBKDF2 hash) and optional fingerprint/face unlock through Android BiometricPrompt. Auto-locks in the background.
+- **Voice:** hands-free talk mode using the phone's speech recognition and text-to-speech.
 - **Memory:** say "remember that …", "what do you remember", or "forget …". Both brains see your memories.
 
 ## How it is built

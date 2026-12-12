@@ -5,135 +5,346 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Jarvis</title>
 <style>
-:root{--bg:#0b0f12;--panel:#141a1f;--line:#23303a;--ink:#e8eef2;--muted:#8a9aa6;--accent:#3ad1c4;--cloud:#f2a65a;--danger:#ff6b6b;color-scheme:dark}
-*{box-sizing:border-box;min-width:0}
+/*
+VOICE: calm, capable, private. A personal assistant, not a gadget.
+IDEA: a glowing core (the orb) that breathes when it listens and thinks.
+PICTURE: the orb itself, large on welcome, lock and voice screens.
+COLOUR and TYPE: near-black, one teal glow, warm amber only for Claude. System sans.
+LAYOUT: one column phone screens, big targets, thumb-reach actions at the bottom.
+*/
+:root{--bg:#0b0f12;--panel:#141a1f;--panel2:#1a2229;--line:#23303a;--ink:#e8eef2;--muted:#8a9aa6;--accent:#3ad1c4;--accent-ink:#062522;--cloud:#f2a65a;--danger:#ff6b6b;color-scheme:dark}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
 html,body{height:100%;margin:0}
-body{background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;display:flex;flex-direction:column;
-  padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
-header{display:flex;align-items:center;gap:12px;padding:12px 16px;border-bottom:1px solid var(--line)}
-.orb{width:34px;height:34px;border-radius:50%;background:radial-gradient(circle at 35% 35%,#bff7f1,var(--accent) 45%,#0e5f59 100%);box-shadow:0 0 18px #3ad1c455;flex:none}
-body.busy .orb{animation:pulse 1.2s ease-in-out infinite}
-@keyframes pulse{50%{box-shadow:0 0 30px #3ad1c4aa;transform:scale(1.06)}}
-@media (prefers-reduced-motion:reduce){body.busy .orb{animation:none}}
-.title{flex:1}
-.title b{font-size:18px;letter-spacing:.02em}
+body{background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden}
+button{font:inherit;color:inherit}
+.view{position:fixed;inset:0;display:flex;flex-direction:column;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);background:var(--bg)}
+.view[hidden]{display:none}
+.scroll{flex:1;overflow-y:auto;overscroll-behavior:contain}
+.pad{padding:20px}
+h1{font-size:34px;line-height:1.1;margin:0;letter-spacing:-.01em}
+h2{font-size:24px;line-height:1.15;margin:0 0 6px}
+h3{font-size:17px;margin:0 0 4px}
+p{margin:0}
+.muted{color:var(--muted)}.small{font-size:14px;color:var(--muted)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+/* orb */
+.orb{--s:180px;width:var(--s);height:var(--s);border-radius:50%;position:relative;flex:none;
+  background:radial-gradient(circle at 34% 32%,#d9fffb 0,#7ef0e5 18%,var(--accent) 42%,#0f6b64 78%,#083b37 100%);
+  box-shadow:0 0 60px #3ad1c455,inset -10px -14px 30px #0006;transition:transform .12s}
+.orb::before,.orb::after{content:"";position:absolute;inset:-14%;border-radius:50%;border:1px solid #3ad1c433}
+.orb::after{inset:-30%;border-color:#3ad1c41a}
+.orb.sm{--s:38px;box-shadow:0 0 16px #3ad1c455}.orb.sm::before,.orb.sm::after{display:none}
+.orb.md{--s:120px}
+.breathe{animation:breathe 4s ease-in-out infinite}
+.think{animation:breathe 1.1s ease-in-out infinite}
+@keyframes breathe{50%{transform:scale(1.05);box-shadow:0 0 90px #3ad1c488,inset -10px -14px 30px #0006}}
+@media (prefers-reduced-motion:reduce){.breathe,.think{animation:none}}
+
+/* buttons & fields */
+.btn{min-height:50px;padding:0 22px;border-radius:14px;border:0;background:var(--accent);color:var(--accent-ink);font-weight:650;width:100%}
+.btn:disabled{opacity:.5}
+.btn.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}
+.btn.danger{background:transparent;color:var(--danger);border:1px solid #5a2a2a}
+.btn.inline{width:auto;min-height:44px;margin-top:12px}
+.link{background:none;border:0;color:var(--accent);min-height:44px;padding:0 4px}
+.link.red{color:var(--danger)}
+.icon{width:44px;height:44px;border:0;border-radius:12px;background:transparent;display:grid;place-items:center;flex:none}
+.icon svg{width:24px;height:24px}
+label{display:block;font-size:14px;margin:16px 0 6px}
+input[type=text],input[type=password],input[type=tel],select{width:100%;min-height:50px;padding:10px 14px;border-radius:12px;border:1px solid var(--line);background:var(--panel);color:var(--ink);font:inherit;font-size:16px}
+.row{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:48px}
+.switch{appearance:none;width:48px;height:28px;border-radius:14px;background:var(--line);position:relative;flex:none;transition:background .2s}
+.switch::after{content:"";position:absolute;top:3px;left:3px;width:22px;height:22px;border-radius:50%;background:#fff;transition:transform .2s}
+.switch:checked{background:var(--accent)}.switch:checked::after{transform:translateX(20px)}
+.err{color:var(--danger);font-size:14px;min-height:22px;margin-top:8px}
+
+/* landing */
+#v-landing .hero{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:22px;padding:28px 24px 8px}
+#v-landing .lead{color:var(--muted);max-width:340px;font-size:17px}
+.feats{list-style:none;margin:0;padding:0 24px;display:grid;gap:14px;max-width:420px;align-self:center;width:100%}
+.feats li{display:flex;gap:14px;align-items:flex-start}
+.feats svg{width:24px;height:24px;flex:none;color:var(--accent);margin-top:2px}
+.foot{padding:20px 24px 24px;display:grid;gap:10px}
+
+/* lock */
+#v-lock .top{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;padding:24px;text-align:center}
+.dots{display:flex;gap:14px;height:16px}
+.dots i{width:14px;height:14px;border-radius:50%;border:2px solid var(--muted)}
+.dots i.on{background:var(--accent);border-color:var(--accent)}
+.dots.shake{animation:shake .35s}
+@keyframes shake{25%{transform:translateX(-8px)}75%{transform:translateX(8px)}}
+.keypad{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;padding:0 28px 12px;max-width:380px;width:100%;align-self:center}
+.keypad button{height:64px;border-radius:32px;border:0;background:var(--panel);font-size:26px;font-weight:500}
+.keypad button.plain{background:transparent}
+.keypad button svg{width:28px;height:28px}
+
+/* home */
+.hdr{display:flex;align-items:center;gap:12px;padding:14px 16px;border-bottom:1px solid var(--line)}
+.hdr .grow{flex:1}
 .sub{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:13px}
 .dot{width:8px;height:8px;border-radius:50%;background:var(--muted)}.dot.on{background:var(--accent)}.dot.off{background:var(--danger)}
-.icon{width:44px;height:44px;border:0;border-radius:12px;background:transparent;color:var(--ink);display:grid;place-items:center}
-.icon:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-#log{flex:1;overflow-y:auto;padding:16px;display:flex;flex-direction:column;gap:12px}
-#empty{margin:auto;text-align:center;color:var(--muted);max-width:320px}
-#empty h2{color:var(--ink);font-size:22px;margin:0 0 6px}
-.msg{max-width:86%;padding:10px 14px;border-radius:16px;white-space:pre-wrap;overflow-wrap:anywhere}
-.msg.user{align-self:flex-end;background:#1f5f5a;border-bottom-right-radius:4px}
+.greet{padding:22px 20px 6px}
+.greet .date{color:var(--muted);margin-top:4px}
+.talk{margin:16px 20px;padding:24px 20px;border-radius:24px;background:radial-gradient(120% 120% at 50% 0,#123a37 0,var(--panel) 60%);border:1px solid var(--line);display:flex;flex-direction:column;align-items:center;gap:14px;text-align:center;width:calc(100% - 40px)}
+.talk b{font-size:20px}
+.cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;padding:0 20px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:16px}
+.stat{display:flex;flex-direction:column;gap:6px;text-align:left;border:1px solid var(--line);min-height:110px}
+.stat .k{font-size:13px;color:var(--muted)}
+.stat .v{font-size:17px;font-weight:600}
+.stat .a{font-size:14px;color:var(--accent);margin-top:auto}
+.stat.cloud .v{color:var(--cloud)}
+.tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;padding:16px 20px 0}
+.tile{display:flex;flex-direction:column;align-items:center;gap:6px;background:none;border:0;padding:8px 0;font-size:13px;color:var(--muted)}
+.tile span.ic{width:54px;height:54px;border-radius:18px;background:var(--panel);border:1px solid var(--line);display:grid;place-items:center;color:var(--ink)}
+.tile svg{width:24px;height:24px}
+.section-t{padding:22px 20px 10px;font-weight:600}
+.chips{display:flex;gap:8px;overflow-x:auto;padding:0 20px 4px;scrollbar-width:none}
+.chip{flex:none;min-height:40px;padding:0 16px;border-radius:20px;border:1px solid var(--line);background:var(--panel)}
+.recent{margin:0 20px 24px;text-align:left;width:calc(100% - 40px)}
+.recent .q{font-weight:600;margin-bottom:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.recent .ans{color:var(--muted);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+
+/* chat */
+#log{padding:16px;display:flex;flex-direction:column;gap:12px}
+#empty{margin:auto;text-align:center;color:var(--muted);max-width:320px;padding:40px 0}
+.msg{max-width:86%;padding:10px 14px;border-radius:16px;overflow-wrap:anywhere}
+.msg.user{align-self:flex-end;background:#1f5f5a;border-bottom-right-radius:4px;white-space:pre-wrap}
 .msg.assistant{align-self:flex-start;background:var(--panel);border:1px solid var(--line);border-bottom-left-radius:4px}
+.msg .text p{margin:0 0 8px}.msg .text p:last-child{margin:0}
+.msg .text ul,.msg .text ol{margin:4px 0 8px;padding-left:20px}
+.msg .text pre{background:#0006;padding:10px;border-radius:8px;overflow-x:auto;font-size:13px}
+.msg .text code{background:#0005;padding:1px 4px;border-radius:4px;font-size:.92em}
+.msg .text h4{margin:8px 0 4px;font-size:16px}
 .tag{font-size:12px;color:var(--muted);margin-bottom:4px}
 .tag.local{color:var(--accent)}.tag.cloud{color:var(--cloud)}
 .mode{display:flex;gap:6px;padding:8px 16px 0}
-.mode button{flex:1;min-height:36px;border-radius:18px;border:1px solid var(--line);background:transparent;color:var(--muted);font:inherit;font-size:14px}
+.mode button{flex:1;min-height:38px;border-radius:19px;border:1px solid var(--line);background:transparent;color:var(--muted);font-size:14px}
 .mode button.active{background:var(--panel);color:var(--ink);border-color:var(--accent)}
 #form{display:flex;gap:8px;padding:10px 16px 14px;align-items:flex-end}
-#q{flex:1;resize:none;min-height:46px;max-height:140px;padding:11px 14px;border-radius:22px;border:1px solid var(--line);background:var(--panel);color:var(--ink);font:inherit}
-#send{width:46px;height:46px;border-radius:50%;border:0;background:var(--accent);color:#062522;font-weight:700;flex:none}
+#q{flex:1;resize:none;min-height:48px;max-height:140px;padding:12px 14px;border-radius:24px;border:1px solid var(--line);background:var(--panel);color:var(--ink);font:inherit}
+.round{width:48px;height:48px;border-radius:50%;border:0;display:grid;place-items:center;flex:none}
+.round svg{width:22px;height:22px}
+#send{background:var(--accent);color:var(--accent-ink)}
+#chatMic{background:var(--panel);border:1px solid var(--line)}
 #send:disabled{opacity:.5}
-#toast{position:fixed;left:16px;right:16px;bottom:110px;background:#26323b;padding:12px 14px;border-radius:12px;text-align:center}
-#sheet{position:fixed;inset:0;background:var(--bg);overflow-y:auto;padding:calc(env(safe-area-inset-top) + 8px) 16px calc(env(safe-area-inset-bottom) + 24px)}
-#sheet header{padding:4px 0 12px;border:0}
-section{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:16px;margin-bottom:14px}
-section h3{margin:0 0 4px;font-size:17px}
-section p{margin:0 0 12px;color:var(--muted);font-size:14px}
-label{display:block;font-size:14px;margin:12px 0 6px}
-input[type=text],input[type=password],select{width:100%;min-height:46px;padding:10px 12px;border-radius:12px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font:inherit;font-size:16px}
-.row{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:44px}
-.row input{width:22px;height:22px;accent-color:var(--accent)}
-.btn{min-height:44px;padding:0 18px;border-radius:12px;border:0;background:var(--accent);color:#062522;font:inherit;font-weight:600;margin-top:12px}
-.btn.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}
-.btn.danger{background:transparent;color:var(--danger);border:1px solid #5a2a2a}
-.bar{height:8px;background:var(--bg);border-radius:4px;overflow:hidden;margin-top:10px}.bar i{display:block;height:100%;width:0;background:var(--accent);transition:width .4s}
+
+/* voice */
+#v-voice{background:radial-gradient(90% 60% at 50% 38%,#0f2d2b 0,var(--bg) 70%)}
+#v-voice .stage{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:28px;padding:24px;text-align:center}
+#vState{font-size:15px;color:var(--accent);min-height:22px}
+#vHeard{font-size:22px;line-height:1.3;min-height:30px;max-width:420px}
+#vReply{color:var(--muted);max-width:420px;max-height:30vh;overflow-y:auto}
+#v-voice .bar{display:flex;gap:14px;justify-content:center;padding:20px 24px 28px}
+#vMic{width:76px;height:76px;border-radius:50%;border:0;background:var(--accent);color:var(--accent-ink);display:grid;place-items:center}
+#vMic.stop{background:var(--danger);color:#fff}
+#vMic svg{width:32px;height:32px}
+
+/* settings */
+#v-settings .card{margin:0 16px 14px}
+#v-settings .card p{color:var(--muted);font-size:14px;margin-bottom:8px}
+.prog{height:8px;background:var(--bg);border-radius:4px;overflow:hidden;margin-top:12px}.prog i{display:block;height:100%;width:0;background:var(--accent);transition:width .4s}
 #memList{list-style:none;margin:0;padding:0}
-#memList li{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 0;border-top:1px solid var(--line)}
+#memList li{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:6px 0;border-top:1px solid var(--line)}
 #memList li:first-child{border-top:0}
-.link{background:none;border:0;color:var(--danger);font:inherit;font-size:14px;min-height:44px}
-.muted{color:var(--muted)}
-.small{font-size:13px;color:var(--muted);margin-top:8px}
+
+/* toast & dialog */
+#toast{position:fixed;left:16px;right:16px;bottom:calc(env(safe-area-inset-bottom) + 100px);background:#26323b;padding:12px 14px;border-radius:12px;text-align:center;z-index:30}
+#dialog{position:fixed;inset:0;background:#000a;display:flex;align-items:flex-end;justify-content:center;z-index:20;padding:16px}
+#dialog[hidden]{display:none}
+#dialog .box{background:var(--panel2);border:1px solid var(--line);border-radius:22px;padding:22px;width:100%;max-width:460px;margin-bottom:env(safe-area-inset-bottom)}
+#dialog .acts{display:grid;gap:10px;margin-top:18px}
 </style>
 </head>
 <body>
-<header>
-  <div class="orb" aria-hidden="true"></div>
-  <div class="title"><b>Jarvis</b><div class="sub"><span id="dot" class="dot"></span><span id="status">Starting…</span></div></div>
-  <button id="openSettings" class="icon" aria-label="Settings">
-    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
-  </button>
-</header>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-mic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v4M8 21h8"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24" fill="currentColor"><path d="M3 20l18-8L3 4v6l12 2-12 2z"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M15 5l-7 7 7 7"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M4 5h16v11H9l-5 4z"/></symbol>
+  <symbol id="i-brain" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 4a3 3 0 0 0-3 3 3 3 0 0 0-2 5 3 3 0 0 0 2 5 3 3 0 0 0 6 1V5a3 3 0 0 0-3-1zM15 4a3 3 0 0 1 3 3 3 3 0 0 1 2 5 3 3 0 0 1-2 5 3 3 0 0 1-6 1"/></symbol>
+  <symbol id="i-finger" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6.5 6.5A7.5 7.5 0 0 1 19.5 11v2M4.5 10.5A7.5 7.5 0 0 1 5 9M8 20a14 14 0 0 1-1.5-7 5.5 5.5 0 0 1 11 0v1M12 13v1a14 14 0 0 0 2 7M9.5 13a2.5 2.5 0 0 1 5 0M17.5 17.5a17 17 0 0 1-.5 3.5"/></symbol>
+  <symbol id="i-del" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M9 5h11v14H9l-6-7z"/><path d="M13 9l4 6M17 9l-4 6"/></symbol>
+  <symbol id="i-offline" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></symbol>
+  <symbol id="i-cloud" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M7 18a5 5 0 1 1 1-9.9A6 6 0 0 1 19 10a4 4 0 0 1-1 8z"/></symbol>
+</svg>
 
-<main id="log" aria-live="polite">
-  <div id="empty">
-    <h2>Hello, I'm Jarvis.</h2>
-    <p>Quick questions are answered right on your phone, even offline. Bigger ones go to Claude. Try "remember that my sister's birthday is 3 March".</p>
+<!-- Welcome -->
+<section class="view" id="v-landing" hidden>
+  <div class="hero">
+    <div class="orb breathe" aria-hidden="true"></div>
+    <div>
+      <h1>Jarvis</h1>
+      <p class="lead" style="margin-top:10px">Your private AI assistant. It lives on your phone, works offline, and calls on Claude when it needs more brainpower.</p>
+    </div>
   </div>
-</main>
+  <ul class="feats">
+    <li><svg><use href="#i-offline"/></svg><span><b>Works offline.</b> <span class="muted">Quick answers come straight from your phone.</span></span></li>
+    <li><svg><use href="#i-mic"/></svg><span><b>Talk to it.</b> <span class="muted">Speak naturally and hear the answer.</span></span></li>
+    <li><svg><use href="#i-finger"/></svg><span><b>Locked to you.</b> <span class="muted">Fingerprint, face or PIN. Data stays on this phone.</span></span></li>
+  </ul>
+  <div class="foot"><button class="btn" id="goSignup">Get started</button></div>
+</section>
 
-<div class="mode" role="group" aria-label="Which brain answers">
-  <button data-mode="auto">Auto</button>
-  <button data-mode="local">Phone only</button>
-  <button data-mode="cloud">Claude</button>
+<!-- Create account -->
+<section class="view" id="v-signup" hidden>
+  <div class="hdr"><button class="icon" id="signupBack" aria-label="Back"><svg><use href="#i-back"/></svg></button><div class="grow"><b>Set up Jarvis</b></div></div>
+  <form class="scroll pad" id="signupForm" novalidate>
+    <h2>Make it yours</h2>
+    <p class="muted">Your account lives only on this phone. No email, no password to remember.</p>
+    <label for="suName">What should Jarvis call you?</label>
+    <input type="text" id="suName" autocomplete="given-name" maxlength="40" placeholder="Your first name">
+    <label for="suPin">Choose a PIN (4 to 6 numbers)</label>
+    <input type="password" id="suPin" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="new-password">
+    <label for="suPin2">Type the PIN again</label>
+    <input type="password" id="suPin2" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="new-password">
+    <div class="card" style="margin-top:20px">
+      <div class="row"><span><b>Unlock with fingerprint or face</b></span><input type="checkbox" class="switch" id="suBio" aria-label="Unlock with fingerprint or face"></div>
+      <p class="small" id="suBioNote">Uses the fingerprint or face already set up on your phone.</p>
+    </div>
+    <div class="err" id="suErr" role="alert"></div>
+    <button class="btn" id="suGo" type="submit" style="margin-top:6px">Create my Jarvis</button>
+  </form>
+</section>
+
+<!-- Lock -->
+<section class="view" id="v-lock" hidden>
+  <div class="top">
+    <div class="orb md breathe" aria-hidden="true"></div>
+    <h2 id="lockHello">Welcome back</h2>
+    <p class="muted" id="lockMsg">Enter your PIN</p>
+    <div class="dots" id="dots" aria-hidden="true"></div>
+  </div>
+  <div class="keypad" id="keypad"></div>
+  <div style="text-align:center;padding-bottom:16px"><button class="link" id="forgot">Forgot PIN?</button></div>
+</section>
+
+<!-- Dashboard -->
+<section class="view" id="v-home" hidden>
+  <div class="hdr">
+    <div class="orb sm" aria-hidden="true"></div>
+    <div class="grow"><b>Jarvis</b><div class="sub"><span id="dot" class="dot"></span><span id="status">Starting…</span></div></div>
+    <button class="icon" id="homeLock" aria-label="Lock Jarvis"><svg><use href="#i-lock"/></svg></button>
+    <button class="icon" id="homeSettings" aria-label="Settings"><svg><use href="#i-gear"/></svg></button>
+  </div>
+  <div class="scroll">
+    <div class="greet"><h1 id="greet">Hello</h1><p class="date" id="today"></p></div>
+    <button class="talk" id="talkBtn">
+      <div class="orb md breathe" aria-hidden="true"></div>
+      <b>Tap to talk</b><span class="small">Ask anything out loud. I'll answer out loud.</span>
+    </button>
+    <div class="cards">
+      <button class="card stat" id="statLocal"><span class="k">Phone brain</span><span class="v" id="slV">…</span><span class="a" id="slA"></span></button>
+      <button class="card stat cloud" id="statCloud"><span class="k">Claude</span><span class="v" id="scV">…</span><span class="a" id="scA"></span></button>
+    </div>
+    <div class="tiles">
+      <button class="tile" id="tChat"><span class="ic"><svg><use href="#i-chat"/></svg></span>Chat</button>
+      <button class="tile" id="tTalk"><span class="ic"><svg><use href="#i-mic"/></svg></span>Talk</button>
+      <button class="tile" id="tMem"><span class="ic"><svg><use href="#i-brain"/></svg></span>Memories</button>
+      <button class="tile" id="tSet"><span class="ic"><svg><use href="#i-gear"/></svg></span>Settings</button>
+    </div>
+    <div class="section-t">Try asking</div>
+    <div class="chips" id="chips"></div>
+    <div class="section-t">Last conversation</div>
+    <button class="card recent" id="recent"></button>
+  </div>
+</section>
+
+<!-- Chat -->
+<section class="view" id="v-chat" hidden>
+  <div class="hdr">
+    <button class="icon" id="chatBack" aria-label="Back to dashboard"><svg><use href="#i-back"/></svg></button>
+    <div class="grow"><b>Chat</b><div class="sub"><span id="dot2" class="dot"></span><span id="status2"></span></div></div>
+  </div>
+  <main class="scroll" id="log" aria-live="polite">
+    <div id="empty"><h2>Ask me anything</h2><p>Quick questions are answered on your phone, even offline. Bigger ones go to Claude.</p></div>
+  </main>
+  <div class="mode" role="group" aria-label="Which brain answers">
+    <button data-mode="auto">Auto</button>
+    <button data-mode="local">Phone only</button>
+    <button data-mode="cloud">Claude</button>
+  </div>
+  <form id="form">
+    <button type="button" class="round" id="chatMic" aria-label="Talk instead"><svg><use href="#i-mic"/></svg></button>
+    <textarea id="q" rows="1" placeholder="Ask Jarvis…" aria-label="Message"></textarea>
+    <button class="round" id="send" aria-label="Send"><svg><use href="#i-send"/></svg></button>
+  </form>
+</section>
+
+<!-- Voice -->
+<section class="view" id="v-voice" hidden>
+  <div class="hdr" style="border:0"><div class="grow"></div><button class="icon" id="vClose" aria-label="Close voice"><svg><use href="#i-close"/></svg></button></div>
+  <div class="stage">
+    <div class="orb" id="vOrb" aria-hidden="true"></div>
+    <div id="vState" aria-live="polite">Listening…</div>
+    <div id="vHeard"></div>
+    <div id="vReply"></div>
+  </div>
+  <div class="bar"><button id="vMic" aria-label="Stop"><svg><use href="#i-mic"/></svg></button></div>
+</section>
+
+<!-- Settings -->
+<section class="view" id="v-settings" hidden>
+  <div class="hdr"><button class="icon" id="setBack" aria-label="Back"><svg><use href="#i-back"/></svg></button><div class="grow"><b>Settings</b></div></div>
+  <div class="scroll" style="padding-top:14px">
+    <div class="card" id="dl">
+      <h3>Phone brain (works offline)</h3>
+      <p>A small AI that lives on your phone. Private, free and instant. Download it once.</p>
+      <label for="localModel">Model</label>
+      <select id="localModel"></select>
+      <div class="row"><span>Download on Wi-Fi only</span><input type="checkbox" class="switch" id="wifiOnly" aria-label="Download on Wi-Fi only"></div>
+      <div class="prog"><i id="dlBar"></i></div>
+      <div id="dlInfo" class="small" style="margin-top:8px"></div>
+      <button id="dlBtn" class="btn inline">Download</button>
+      <button id="delBtn" class="btn danger inline" hidden>Delete from phone</button>
+    </div>
+    <div class="card">
+      <h3>Claude (cloud brain)</h3>
+      <p>For harder questions. Needs internet and your own Claude API key from console.anthropic.com. The key stays on this phone.</p>
+      <label for="apiKey">Claude API key</label>
+      <input type="password" id="apiKey" placeholder="sk-ant-…" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <label for="claudeModel">Claude model</label>
+      <select id="claudeModel"></select>
+      <button id="testKey" class="btn ghost inline">Test key</button>
+      <div id="keyInfo" class="small" style="margin-top:8px"></div>
+    </div>
+    <div class="card">
+      <h3>Voice</h3>
+      <div class="row"><span>Read chat answers out loud</span><input type="checkbox" class="switch" id="speak" aria-label="Read chat answers out loud"></div>
+      <p class="small">Talk mode always answers out loud.</p>
+    </div>
+    <div class="card">
+      <h3>Security</h3>
+      <label for="userName">Your name</label>
+      <input type="text" id="userName" maxlength="40">
+      <div class="row" style="margin-top:8px"><span>Unlock with fingerprint or face</span><input type="checkbox" class="switch" id="bioToggle" aria-label="Unlock with fingerprint or face"></div>
+      <p class="small" id="bioNote"></p>
+      <label for="autoLock">Lock Jarvis when I leave it for</label>
+      <select id="autoLock"><option value="0">Straight away</option><option value="60">1 minute</option><option value="300">5 minutes</option><option value="1800">30 minutes</option></select>
+      <button id="changePin" class="btn ghost inline">Change PIN</button>
+    </div>
+    <div class="card" id="memCard">
+      <h3>Memories</h3>
+      <p>Both brains see these. Say "remember that…" or "forget…" in chat or out loud.</p>
+      <ul id="memList"></ul>
+    </div>
+    <div class="card">
+      <h3>Data</h3>
+      <button id="clearChat" class="btn ghost inline">Clear chat history</button>
+      <button id="resetAll" class="btn danger inline">Reset Jarvis</button>
+    </div>
+    <p class="small" style="text-align:center;padding:4px 0 24px" id="ver">Jarvis</p>
+  </div>
+</section>
+
+<div id="dialog" hidden role="dialog" aria-modal="true" aria-labelledby="dlgT">
+  <div class="box"><h3 id="dlgT"></h3><p class="muted" id="dlgB"></p><div id="dlgF"></div><div class="err" id="dlgE"></div><div class="acts" id="dlgA"></div></div>
 </div>
-<form id="form">
-  <textarea id="q" rows="1" placeholder="Ask Jarvis…" aria-label="Message"></textarea>
-  <button id="send" aria-label="Send">
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M3 20l18-8L3 4v6l12 2-12 2z"/></svg>
-  </button>
-</form>
 <div id="toast" hidden></div>
-
-<div id="sheet" hidden>
-  <header>
-    <div class="title"><b>Settings</b></div>
-    <button id="closeSettings" class="btn">Done</button>
-  </header>
-
-  <section id="dl">
-    <h3>Phone brain (works offline)</h3>
-    <p>A small AI that lives on your phone. Private, free and instant. Download it once.</p>
-    <label for="localModel">Model</label>
-    <select id="localModel"></select>
-    <div class="row"><span>Download on Wi-Fi only</span><input type="checkbox" id="wifiOnly"></div>
-    <div class="bar"><i id="dlBar"></i></div>
-    <div id="dlInfo" class="small"></div>
-    <button id="dlBtn" class="btn">Download</button>
-    <button id="delBtn" class="btn danger" hidden>Delete from phone</button>
-  </section>
-
-  <section>
-    <h3>Claude (cloud brain)</h3>
-    <p>For harder questions. Needs internet and your own Claude API key from console.anthropic.com. The key stays on this phone.</p>
-    <label for="apiKey">Claude API key</label>
-    <input type="password" id="apiKey" placeholder="sk-ant-…" autocomplete="off" autocapitalize="off" spellcheck="false">
-    <label for="claudeModel">Claude model</label>
-    <select id="claudeModel"></select>
-    <button id="testKey" class="btn ghost">Test key</button>
-    <div id="keyInfo" class="small"></div>
-  </section>
-
-  <section>
-    <h3>About you</h3>
-    <label for="userName">What should Jarvis call you?</label>
-    <input type="text" id="userName" placeholder="Your name">
-    <div class="row"><span>Read answers out loud</span><input type="checkbox" id="speak"></div>
-  </section>
-
-  <section>
-    <h3>Memories</h3>
-    <p>Both brains see these. Say "remember that…" or "forget …" in the chat.</p>
-    <ul id="memList"></ul>
-  </section>
-
-  <section>
-    <h3>Chat</h3>
-    <button id="clearChat" class="btn ghost">Clear chat history</button>
-  </section>
-</div>
 
 <script type="module" src="app.js"></script>
 </body>

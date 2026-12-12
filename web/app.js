@@ -1,279 +1,291 @@
-// Jarvis v1: on-device brain (wllama / llama.cpp) + Claude handoff.
-import { Wllama } from '@wllama/wllama';
-import Anthropic from '@anthropic-ai/sdk';
+// Jarvis v2 UI: welcome, sign-up, lock, dashboard, chat, voice and settings.
+import { Native, settings, saveSettings, account, setAccount } from './store.js';
+import {
+  LOCAL_MODELS, CLAUDE_MODELS, mem, chat, local, loadLocal, unloadLocal, currentLocalModel,
+  hasLocalFile, online, cloudAvailable, answer, claudeClient, friendlyClaudeError,
+} from './brain.js';
+import { createAccount, changePin, checkPin, lockoutLeft, biometricStatus, biometricUnlock, eraseEverything } from './auth.js';
+import { createVoice, speak, stopSpeaking } from './voice.js';
 
 const $ = (s) => document.querySelector(s);
-const Native = window.Android || null; // bridge from MainActivity (absent in a plain browser)
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-// ---------- Settings & storage ----------
-const LOCAL_MODELS = {
-  fast: {
-    name: 'Fast (Qwen 2.5, 0.5B)',
-    size: 'about 490 MB',
-    file: 'qwen2.5-0.5b-instruct-q4_k_m.gguf',
-    url: 'https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf',
-  },
-  smart: {
-    name: 'Smarter (Gemma 3, 1B)',
-    size: 'about 800 MB',
-    file: 'gemma-3-1b-it-Q4_K_M.gguf',
-    url: 'https://huggingface.co/ggml-org/gemma-3-1b-it-GGUF/resolve/main/gemma-3-1b-it-Q4_K_M.gguf',
-  },
-};
-const CLAUDE_MODELS = {
-  'claude-opus-5-5': 'Claude Opus 5.5 (smartest)',
-  'claude-sonnet-5-5': 'Claude Sonnet 5.5 (balanced)',
-  'claude-haiku-5-5': 'Claude Haiku 5.5 (cheapest)',
-};
-const DEFAULTS = {
-  apiKey: '', claudeModel: 'claude-opus-5-5', localModel: 'fast',
-  mode: 'auto', wifiOnly: true, speak: false, name: '',
+// ---------- Views ----------
+const VIEWS = ['landing', 'signup', 'lock', 'home', 'chat', 'voice', 'settings'];
+let current = null, previous = 'home';
+function show(name) {
+  if (current && current !== 'voice' && current !== 'lock' && current !== name) previous = current;
+  for (const v of VIEWS) $('#v-' + v).hidden = v !== name;
+  current = name;
+  if (name === 'home') renderHome();
+  if (name === 'chat') { renderChat(); setTimeout(scrollDown, 0); }
+  if (name === 'settings') openSettings();
+}
+
+// Android back button
+window.jarvisBack = () => {
+  if (!$('#dialog').hidden) { closeDialog(); return 'handled'; }
+  if (current === 'voice') { closeVoice(); return 'handled'; }
+  if (current === 'chat' || current === 'settings') { show('home'); return 'handled'; }
+  if (current === 'signup') { show('landing'); return 'handled'; }
+  return 'none';
 };
 
-function load(key, fallback) {
-  try { const v = localStorage.getItem('jarvis.' + key); return v == null ? fallback : JSON.parse(v); }
-  catch { return fallback; }
-}
-function save(key, value) {
-  try { localStorage.setItem('jarvis.' + key, JSON.stringify(value)); } catch {}
-}
-const settings = Object.assign({}, DEFAULTS, load('settings', {}));
-let memories = load('memories', []);      // [{text, at}]
-let history = load('history', []);        // [{role, content, via}]
-const saveSettings = () => save('settings', settings);
-const saveHistory = () => save('history', history.slice(-60));
-const saveMemories = () => save('memories', memories);
-
-// ---------- System prompt (shared by both brains) ----------
-function systemPrompt(forLocal) {
-  const now = new Date();
-  const lines = [
-    'You are Jarvis, a friendly, capable personal assistant living on the user\'s Android phone.',
-    'Answer clearly and briefly. Use plain language. Prefer short paragraphs over long lists.',
-    `Current local date and time: ${now.toLocaleString()}.`,
-  ];
-  if (settings.name) lines.push(`The user's name is ${settings.name}.`);
-  if (memories.length) {
-    lines.push('Things the user asked you to remember:');
-    for (const m of memories.slice(-30)) lines.push('- ' + m.text);
-  }
-  if (forLocal) lines.push('If you do not know something or it needs current information, say "I\'m not sure" rather than guessing.');
-  return lines.join('\n');
+let toastTimer;
+function toast(msg) {
+  const t = $('#toast'); t.textContent = msg; t.hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => (t.hidden = true), 4500);
 }
 
-// Last n turns, always starting with a user turn.
-function tail(msgs, n) {
-  const t = msgs.slice(-n);
-  while (t.length && t[0].role !== 'user') t.shift();
-  return t;
-}
-
-// ---------- Local brain ----------
-const local = { wllama: null, ready: false, loading: false, file: null };
-
-function modelUrl(file) { return '/model/' + encodeURIComponent(file); }
-
-function hasLocalFile(file) {
-  if (Native) return Native.hasModel(file);
-  return false;
-}
-
-async function loadLocal() {
-  const m = LOCAL_MODELS[settings.localModel];
-  if (local.ready && local.file === m.file) return true;
-  if (local.loading) return false;
-  if (!hasLocalFile(m.file)) { renderBrainStatus(); return false; }
-  local.loading = true;
-  renderBrainStatus('Waking up the on-phone brain…');
-  try {
-    if (local.wllama) { try { await local.wllama.exit(); } catch {} }
-    local.wllama = new Wllama({ default: new URL('wllama.wasm', location.href).href }, { suppressNativeLog: true });
-    const res = await fetch(modelUrl(m.file));
-    if (!res.ok) throw new Error('Model file not readable (' + res.status + ')');
-    const blob = await res.blob();
-    await local.wllama.loadModel([blob], { n_ctx: 2048, n_gpu_layers: 0 });
-    local.ready = true; local.file = m.file;
-  } catch (e) {
-    console.error(e);
-    local.ready = false;
-    toast('The on-phone brain could not start: ' + (e.message || e));
-  } finally {
-    local.loading = false;
-    renderBrainStatus();
-  }
-  return local.ready;
-}
-
-async function askLocal(messages, onText) {
-  let text = '';
-  await local.wllama.createChatCompletion({
-    messages: [{ role: 'system', content: systemPrompt(true) }, ...tail(messages, 6)],
-    max_tokens: 400,
-    temperature: 0.6,
-    top_k: 40,
-    top_p: 0.9,
-    stream: true,
-    onData: (chunk) => {
-      const d = chunk?.choices?.[0]?.delta?.content;
-      if (d) { text += d; onText(text); }
-    },
-  });
-  return text.trim();
-}
-
-// ---------- Cloud brain (Claude) ----------
-async function askClaude(messages, onText) {
-  const client = new Anthropic({ apiKey: settings.apiKey, dangerouslyAllowBrowser: true });
-  const model = settings.claudeModel;
-  const params = {
-    model,
-    max_tokens: 64000,
-    system: systemPrompt(false),
-    output_config: { effort: model === 'claude-opus-5-5' ? 'medium' : 'low' },
-    messages: tail(messages, 20),
-  };
-  // Server-side refusal fallback (Opus / Sonnet only; Haiku has none).
-  if (model !== 'claude-haiku-5-5') {
-    params.betas = ['server-side-fallback-2026-07-01'];
-    params.fallbacks = 'default';
-  }
-  let text = '';
-  const stream = client.beta.messages.stream(params);
-  for await (const ev of stream) {
-    if (ev.type === 'content_block_delta' && ev.delta.type === 'text_delta') {
-      text += ev.delta.text; onText(text);
+// ---------- Dialog ----------
+let dialogCancel = null;
+function dialog({ title, body = '', field, actions }) {
+  return new Promise((resolve) => {
+    $('#dlgT').textContent = title;
+    $('#dlgB').textContent = body;
+    $('#dlgE').textContent = '';
+    const f = $('#dlgF'); f.innerHTML = '';
+    let input = null;
+    if (field) {
+      input = document.createElement('input');
+      Object.assign(input, { type: 'password', inputMode: 'numeric', maxLength: 6, placeholder: field });
+      input.style.marginTop = '14px';
+      f.appendChild(input);
     }
-  }
-  const final = await stream.finalMessage();
-  if (final.stop_reason === 'refusal') text = text || 'Claude declined to answer that one.';
-  return text.trim();
+    const a = $('#dlgA'); a.innerHTML = '';
+    for (const act of actions) {
+      const b = document.createElement('button');
+      b.className = 'btn ' + (act.kind || '');
+      b.textContent = act.label;
+      b.onclick = async () => {
+        if (act.check) { const err = await act.check(input?.value || ''); if (err) { $('#dlgE').textContent = err; return; } }
+        dialogCancel = null; $('#dialog').hidden = true;
+        resolve({ value: act.value, input: input?.value || '' });
+      };
+      a.appendChild(b);
+    }
+    dialogCancel = () => resolve({ value: null });
+    $('#dialog').hidden = false;
+    if (input) setTimeout(() => input.focus(), 50);
+  });
+}
+function closeDialog() { $('#dialog').hidden = true; if (dialogCancel) { const c = dialogCancel; dialogCancel = null; c(); } }
+$('#dialog').addEventListener('click', (e) => { if (e.target.id === 'dialog') closeDialog(); });
+
+// ---------- Welcome & sign-up ----------
+$('#goSignup').onclick = () => { show('signup'); setupSignupBio(); setTimeout(() => $('#suName').focus(), 50); };
+$('#signupBack').onclick = () => show('landing');
+
+function setupSignupBio() {
+  const st = biometricStatus();
+  const sw = $('#suBio');
+  sw.disabled = st !== 'ok';
+  sw.checked = st === 'ok';
+  $('#suBioNote').textContent = st === 'ok' ? 'Uses the fingerprint or face already set up on your phone.'
+    : st === 'none_enrolled' ? 'Add a fingerprint or face in your phone\'s Settings > Security first, then turn this on in Jarvis settings.'
+    : 'This phone doesn\'t offer fingerprint or face unlock to apps. Your PIN will keep Jarvis locked.';
 }
 
-function friendlyClaudeError(e) {
-  const s = e?.status;
-  if (s === 401) return 'Your Claude API key was rejected. Check it in Settings.';
-  if (s === 400 && /credit|balance/i.test(e?.message || '')) return 'Your Claude account is out of credit. Top up at console.anthropic.com.';
-  if (s === 429) return 'Claude is busy or your account hit its limit. Try again in a minute.';
-  if (s === 529 || s >= 500) return 'Claude is having trouble right now. Try again shortly.';
-  return 'Could not reach Claude (' + (e?.message || 'network problem') + ').';
-}
-
-// ---------- Router ----------
-const HARD = /\b(explain|why|how does|how do|analy[sz]e|compare|plan|strategy|write|draft|essay|email|letter|code|program|debug|translate|summari[sz]e|research|pros and cons|step[- ]by[- ]step|recipe|itinerary|business|legal|medical|calculate)\b/i;
-const FRESH = /\b(today|tonight|tomorrow|yesterday|latest|news|current|recent|now|weather|price|score|this week|this year|20\d\d)\b/i;
-const UNSURE = /(i'?m not sure|i do not know|i don'?t know|i cannot|i can'?t (help|answer)|as an ai|i don'?t have (access|information)|not able to)/i;
-
-function online() { return Native ? Native.isOnline() : navigator.onLine; }
-function cloudAvailable() { return !!settings.apiKey && online(); }
-
-function decide(q, mode) {
-  const localOk = local.ready || hasLocalFile(LOCAL_MODELS[settings.localModel].file);
-  if (mode === 'local') return localOk ? { via: 'local' } : { via: cloudAvailable() ? 'cloud' : 'none', why: 'The on-phone brain is not downloaded yet.' };
-  if (mode === 'cloud') return cloudAvailable() ? { via: 'cloud' } : { via: localOk ? 'local' : 'none', why: settings.apiKey ? 'You are offline.' : 'No Claude key set.' };
-  // auto
-  if (!cloudAvailable()) return localOk ? { via: 'local' } : { via: 'none' };
-  if (!localOk) return { via: 'cloud' };
-  const words = q.trim().split(/\s+/).length;
-  if (words > 35) return { via: 'cloud', why: 'long question' };
-  if (HARD.test(q)) return { via: 'cloud', why: 'needs deeper thinking' };
-  if (FRESH.test(q)) return { via: 'cloud', why: 'may need current info' };
-  return { via: 'local', canEscalate: true };
-}
-
-// ---------- Memory commands ----------
-function handleMemoryCommand(q) {
-  const m = q.match(/^\s*(?:jarvis[, ]+)?remember(?: that)?\s+(.+)/i);
-  if (m) {
-    memories.push({ text: m[1].trim().replace(/[.!]+$/, ''), at: Date.now() });
-    saveMemories(); renderMemories();
-    return 'Got it. I\'ll remember that.';
+$('#signupForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const name = $('#suName').value.trim(), pin = $('#suPin').value, pin2 = $('#suPin2').value;
+  const err = (m) => { $('#suErr').textContent = m; };
+  if (!name) return err('Tell me what to call you.');
+  if (!/^\d{4,6}$/.test(pin)) return err('The PIN needs 4 to 6 numbers.');
+  if (pin !== pin2) return err('The two PINs don\'t match. Try again.');
+  err('');
+  let bio = $('#suBio').checked;
+  if (bio) {
+    const r = await biometricUnlock('Turn on quick unlock', 'Confirm it\'s you');
+    if (!r.ok) { bio = false; toast('Fingerprint/face not confirmed. You can turn it on later in Settings.'); }
   }
-  if (/^\s*(what do you remember|what have you remembered|list (your )?memories)/i.test(q)) {
-    return memories.length ? 'Here\'s what I remember:\n' + memories.map((x) => '• ' + x.text).join('\n') : 'I haven\'t been asked to remember anything yet.';
-  }
-  const f = q.match(/^\s*forget\s+(.+)/i);
-  if (f) {
-    const key = f[1].toLowerCase().trim();
-    const before = memories.length;
-    memories = memories.filter((x) => !x.text.toLowerCase().includes(key));
-    saveMemories(); renderMemories();
-    return before === memories.length ? 'I didn\'t find anything like that to forget.' : 'Done, forgotten.';
-  }
-  return null;
+  $('#suGo').disabled = true;
+  await createAccount({ name, pin, bio });
+  setAccount({ ...account(), pinLen: pin.length });
+  settings.name = name; saveSettings();
+  $('#suGo').disabled = false;
+  $('#suPin').value = $('#suPin2').value = '';
+  unlocked = true;
+  show('home');
+  if (!settings.apiKey && !hasLocalFile()) toast('Next, set up a brain: tap "Phone brain" or "Claude" below.');
+  else loadLocal();
+});
+
+// ---------- Lock screen ----------
+let unlocked = false, pinEntry = '';
+function buildKeypad() {
+  const k = $('#keypad');
+  const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', 'bio', '0', 'del'];
+  k.innerHTML = keys.map((x) => x === 'bio' ? '<button class="plain" data-k="bio" aria-label="Use fingerprint or face"><svg><use href="#i-finger"/></svg></button>'
+    : x === 'del' ? '<button class="plain" data-k="del" aria-label="Delete"><svg><use href="#i-del"/></svg></button>'
+    : `<button data-k="${x}">${x}</button>`).join('');
+  k.onclick = (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    const key = b.dataset.k;
+    if (key === 'bio') return tryBio();
+    if (key === 'del') pinEntry = pinEntry.slice(0, -1);
+    else if (pinEntry.length < 6) pinEntry += key;
+    renderDots();
+    if (pinEntry.length >= 4) tryPin();
+  };
 }
+function renderDots() {
+  const n = Math.max(account()?.pinLen || 4, pinEntry.length);
+  $('#dots').innerHTML = Array.from({ length: n }, (_, i) => `<i class="${i < pinEntry.length ? 'on' : ''}"></i>`).join('');
+}
+let pinTimer;
+function tryPin() {
+  const len = account()?.pinLen;
+  if (len && pinEntry.length < len) return;
+  // Without a known length, wait a moment so 5- and 6-digit PINs can be finished.
+  clearTimeout(pinTimer);
+  pinTimer = setTimeout(async () => {
+    const attempt = pinEntry;
+    const left = lockoutLeft();
+    if (left) { $('#lockMsg').textContent = `Too many tries. Wait ${left} seconds.`; pinEntry = ''; renderDots(); return; }
+    if (await checkPin(attempt)) { pinEntry = ''; unlock(); return; }
+    if (len || attempt.length >= 6) {
+      pinEntry = ''; $('#dots').classList.add('shake'); setTimeout(() => $('#dots').classList.remove('shake'), 400);
+      const l2 = lockoutLeft();
+      $('#lockMsg').textContent = l2 ? `Too many tries. Wait ${l2} seconds.` : 'Wrong PIN. Try again.';
+      renderDots();
+    }
+  }, len || pinEntry.length >= 6 ? 0 : 700);
+}
+async function tryBio() {
+  const a = account();
+  if (!a?.bio) { $('#lockMsg').textContent = 'Fingerprint/face unlock is off. Turn it on in Settings after you sign in.'; return; }
+  const r = await biometricUnlock('Unlock Jarvis', 'Use your fingerprint or face');
+  if (r.ok) unlock();
+  else if (r.code !== 13 && r.code !== 10 && r.code !== 5) $('#lockMsg').textContent = r.message || 'Not recognised. Use your PIN.';
+}
+function lock() {
+  if (!account()) return;
+  unlocked = false; pinEntry = '';
+  if (voice.active) voice.stop();
+  stopSpeaking();
+  $('#lockHello').textContent = 'Welcome back, ' + account().name;
+  $('#lockMsg').textContent = account().bio ? 'Use your fingerprint, face or PIN' : 'Enter your PIN';
+  renderDots();
+  show('lock');
+  if (account().bio) setTimeout(tryBio, 300);
+}
+function unlock() {
+  unlocked = true;
+  show(VIEWS.includes(previous) && !['lock', 'voice', 'landing', 'signup'].includes(previous) ? previous : 'home');
+  loadLocal();
+}
+$('#forgot').onclick = async () => {
+  const r = await dialog({
+    title: 'Reset Jarvis?',
+    body: 'Without your PIN, the only way in is to reset. This erases your chats, memories, Claude key and account on this phone. A downloaded phone brain is kept.',
+    actions: [{ label: 'Erase and start again', kind: 'danger', value: 'reset' }, { label: 'Cancel', kind: 'ghost', value: null }],
+  });
+  if (r.value === 'reset') { eraseEverything(); location.reload(); }
+};
+
+// Auto-lock when Jarvis has been in the background long enough.
+let hiddenAt = 0;
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { hiddenAt = Date.now(); if (voice.active) voice.stop(); return; }
+  const a = account();
+  if (a && unlocked && hiddenAt && Date.now() - hiddenAt >= (a.autoLock ?? 60) * 1000) lock();
+  renderStatus();
+});
+
+// ---------- Status ----------
+let pollTimer = null;
+function dlState() { try { return Native ? JSON.parse(Native.downloadStatus(currentLocalModel().file)) : { state: 'none' }; } catch { return { state: 'none' }; } }
+function dlPct(st = dlState()) { return st.total > 0 ? Math.floor((st.done / st.total) * 100) : 0; }
+const isRunning = (st) => st.state === 'running' || st.state === 'pending' || st.state === 'paused';
+
+function phoneState() {
+  if (local.loading) return { v: 'Waking up…', a: '' };
+  if (local.ready) return { v: 'Ready', a: currentLocalModel().name.split(' (')[0] + ' model' };
+  const st = dlState();
+  if (isRunning(st)) return { v: 'Downloading', a: dlPct(st) + '% done' };
+  if (hasLocalFile()) return { v: 'Downloaded', a: 'Starts on first question' };
+  return { v: 'Not set up', a: 'Download now' };
+}
+function cloudState() {
+  if (!settings.apiKey) return { v: 'Not set up', a: 'Add your key' };
+  if (!online()) return { v: 'Offline', a: 'Phone brain will answer' };
+  return { v: 'Connected', a: CLAUDE_MODELS[settings.claudeModel].split(' (')[0] };
+}
+function renderStatus(override) {
+  const p = phoneState(), c = cloudState();
+  const line = (override || 'Phone: ' + p.v.toLowerCase()) + ' · Claude: ' + c.v.toLowerCase();
+  for (const id of ['#status', '#status2']) $(id).textContent = line;
+  const on = local.ready || hasLocalFile() || cloudAvailable();
+  for (const id of ['#dot', '#dot2']) $(id).className = 'dot ' + (on ? 'on' : 'off');
+  $('#slV').textContent = p.v; $('#slA').textContent = p.a; $('#scV').textContent = c.v; $('#scA').textContent = c.a;
+}
+local.onStatus = (override, error) => { renderStatus(override); if (error) toast(error); };
+window.addEventListener('online', () => renderStatus());
+window.addEventListener('offline', () => renderStatus());
+window.jarvisNetworkChanged = () => renderStatus();
+
+// ---------- Dashboard ----------
+const CHIPS = ['What can you do?', 'Plan my day', 'Remember that ', 'What do you remember?', 'Tell me a fun fact', 'Help me write a message'];
+function renderHome() {
+  const a = account(), h = new Date().getHours();
+  const part = h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening';
+  $('#greet').textContent = part + (a ? ', ' + a.name : '');
+  $('#today').textContent = new Date().toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
+  $('#chips').innerHTML = CHIPS.map((c) => `<button class="chip">${esc(c.trim())}${c.endsWith(' ') ? '…' : ''}</button>`).join('');
+  $('#chips').querySelectorAll('.chip').forEach((b, i) => (b.onclick = () => {
+    const c = CHIPS[i];
+    show('chat');
+    if (c.endsWith(' ')) { $('#q').value = c; $('#q').focus(); } else send(c);
+  }));
+  const rev = [...chat.history].reverse();
+  const lastQ = rev.find((x) => x.role === 'user');
+  const lastA = rev.find((x) => x.role === 'assistant');
+  $('#recent').innerHTML = lastQ
+    ? `<div class="q">${esc(lastQ.content)}</div><div class="ans">${esc(lastA ? lastA.content.replace(/[*#`_]/g, '') : '')}</div>`
+    : '<div class="ans">No conversations yet. Tap "Tap to talk" or Chat to start.</div>';
+  renderStatus();
+}
+$('#talkBtn').onclick = () => openVoice();
+$('#tTalk').onclick = () => openVoice();
+$('#tChat').onclick = () => show('chat');
+$('#recent').onclick = () => show('chat');
+$('#tSet').onclick = () => show('settings');
+$('#homeSettings').onclick = () => show('settings');
+$('#tMem').onclick = () => { show('settings'); setTimeout(() => $('#memCard').scrollIntoView({ behavior: 'smooth' }), 50); };
+$('#homeLock').onclick = () => lock();
+$('#statLocal').onclick = () => show('settings');
+$('#statCloud').onclick = () => { show('settings'); setTimeout(() => $('#apiKey').scrollIntoView({ block: 'center' }), 50); };
 
 // ---------- Chat ----------
-let busy = false;
-
-async function send(q, forced) {
-  q = q.trim();
-  if (!q || busy) return;
-  busy = true; setBusy(true);
-  addBubble('user', q);
-  history.push({ role: 'user', content: q });
-
-  const memReply = handleMemoryCommand(q);
-  if (memReply) { finish(memReply, 'memory'); return; }
-
-  const plan = decide(q, forced || settings.mode);
-  const msgs = history.filter((h) => h.role === 'user' || h.role === 'assistant').map(({ role, content }) => ({ role, content }));
-  const bubble = addBubble('assistant', '', plan.via);
-  const set = (t) => { bubble.querySelector('.text').textContent = t; scrollDown(); };
-
-  try {
-    if (plan.via === 'none') {
-      finish(setupHint(), 'system', bubble); return;
-    }
-    if (plan.via === 'local') {
-      set('…');
-      if (!(await loadLocal())) throw new Error('local-unavailable');
-      let ans = await askLocal(msgs, set);
-      if (plan.canEscalate && cloudAvailable() && (UNSURE.test(ans) || ans.length < 2)) {
-        tagBubble(bubble, 'cloud', 'Phone brain was unsure, asked Claude');
-        set('…');
-        ans = await askClaude(msgs, set);
-        finish(ans, 'cloud', bubble); return;
-      }
-      finish(ans, 'local', bubble, plan.why); return;
-    }
-    set('…');
-    const ans = await askClaude(msgs, set);
-    finish(ans, 'cloud', bubble, plan.why);
-  } catch (e) {
-    console.error(e);
-    if (plan.via === 'cloud' && local.ready) {
-      tagBubble(bubble, 'local', 'Claude unreachable, answered on phone');
-      try { const ans = await askLocal(msgs, set); finish(ans, 'local', bubble); return; } catch {}
-    }
-    const msg = plan.via === 'cloud' ? friendlyClaudeError(e) : (e.message === 'local-unavailable' ? setupHint() : 'Something went wrong: ' + e.message);
-    finish(msg, 'system', bubble);
-  }
-}
-
-function finish(text, via, bubble, why) {
-  if (!bubble) bubble = addBubble('assistant', '', via);
-  bubble.querySelector('.text').textContent = text || '(no answer)';
-  if (why && !bubble.dataset.tagged) tagBubble(bubble, via, why);
-  if (via === 'local' || via === 'cloud' || via === 'memory') {
-    history.push({ role: 'assistant', content: text, via });
-    saveHistory();
-    if (settings.speak && Native && Native.speak) Native.speak(text);
-  } else {
-    history.pop(); // drop the unanswered user turn so history alternates
-  }
-  busy = false; setBusy(false); scrollDown();
-}
-
-function setupHint() {
-  const m = LOCAL_MODELS[settings.localModel];
-  if (!online() && !hasLocalFile(m.file)) return 'I\'m offline and my on-phone brain isn\'t downloaded yet. Connect to Wi-Fi and tap Settings > Download.';
-  return 'To answer, I need either the on-phone brain (Settings > Download) or a Claude key (Settings > Claude key).';
-}
-
-// ---------- UI ----------
 const log = $('#log');
-const VIA_LABEL = { local: 'On phone', cloud: 'Claude', memory: 'Memory', system: 'Jarvis', none: 'Jarvis' };
+const VIA_LABEL = { local: 'On phone', cloud: 'Claude', memory: 'Memory', system: 'Jarvis' };
 
+// Tiny, safe Markdown for answers (escape first, then format).
+function md(src) {
+  const blocks = [];
+  let s = esc(src).replace(/```[a-z]*\n?([\s\S]*?)```/g, (_, code) => { blocks.push(code); return `\u0000${blocks.length - 1}\u0000`; });
+  s = s.replace(/`([^`\n]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
+    .replace(/(^|[\s(])\*([^*\n]+)\*/g, '$1<i>$2</i>');
+  const out = [];
+  let list = null;
+  for (const line of s.split('\n')) {
+    const ul = line.match(/^\s*[-*•]\s+(.*)/), ol = line.match(/^\s*\d+[.)]\s+(.*)/), h = line.match(/^#{1,6}\s+(.*)/);
+    if (ul || ol) {
+      const tag = ul ? 'ul' : 'ol';
+      if (!list || list !== tag) { if (list) out.push(`</${list}>`); out.push(`<${tag}>`); list = tag; }
+      out.push(`<li>${(ul || ol)[1]}</li>`); continue;
+    }
+    if (list) { out.push(`</${list}>`); list = null; }
+    if (h) out.push(`<h4>${h[1]}</h4>`);
+    else if (line.trim()) out.push(`<p>${line}</p>`);
+  }
+  if (list) out.push(`</${list}>`);
+  return out.join('').replace(/\u0000(\d+)\u0000/g, (_, i) => `<pre><code>${blocks[i]}</code></pre>`);
+}
+
+function setText(node, role, text) { if (role === 'assistant') node.innerHTML = md(text); else node.textContent = text; }
 function addBubble(role, text, via) {
   const el = document.createElement('div');
   el.className = 'msg ' + role;
@@ -285,7 +297,7 @@ function addBubble(role, text, via) {
   }
   const t = document.createElement('div');
   t.className = 'text';
-  t.textContent = text;
+  setText(t, role, text);
   el.appendChild(t);
   log.appendChild(el);
   $('#empty').hidden = true;
@@ -293,144 +305,228 @@ function addBubble(role, text, via) {
   return el;
 }
 function tagBubble(el, via, note) {
-  const tag = el.querySelector('.tag');
-  if (!tag) return;
+  const tag = el.querySelector('.tag'); if (!tag) return;
   tag.className = 'tag ' + via;
-  tag.textContent = VIA_LABEL[via] + (note ? ' · ' + note : '');
-  el.dataset.tagged = '1';
+  tag.textContent = (VIA_LABEL[via] || 'Jarvis') + (note ? ' · ' + note : '');
 }
 function scrollDown() { log.scrollTop = log.scrollHeight; }
-function setBusy(b) { $('#send').disabled = b; $('#q').disabled = b; document.body.classList.toggle('busy', b); }
-
-let toastTimer;
-function toast(msg) {
-  const t = $('#toast'); t.textContent = msg; t.hidden = false;
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => (t.hidden = true), 5000);
-}
-
-function renderHistory() {
+function renderChat() {
   log.querySelectorAll('.msg').forEach((n) => n.remove());
-  for (const h of history.slice(-40)) addBubble(h.role, h.content, h.via);
-  $('#empty').hidden = history.length > 0;
+  for (const h of chat.history.slice(-40)) addBubble(h.role, h.content, h.via);
+  $('#empty').hidden = chat.history.length > 0;
+  renderStatus();
 }
 
-function renderBrainStatus(override) {
-  const m = LOCAL_MODELS[settings.localModel];
-  const phone = override || (local.ready ? 'Phone brain ready' : hasLocalFile(m.file) ? 'Phone brain downloaded' : 'Phone brain not downloaded');
-  const cloud = !settings.apiKey ? 'no Claude key' : online() ? 'Claude online' : 'offline';
-  $('#status').textContent = phone + ' · ' + cloud;
-  $('#dot').className = 'dot ' + (local.ready || cloudAvailable() ? 'on' : 'off');
-  renderDownload();
+let busy = false;
+function setBusy(b) { busy = b; $('#send').disabled = b; }
+
+async function send(q, opts = {}) {
+  q = q.trim();
+  if (!q || busy) return null;
+  setBusy(true);
+  addBubble('user', q);
+  let bubble = null, switched = false;
+  const result = await answer(q, {
+    onStart: (via) => { bubble = addBubble('assistant', '…', via === 'none' ? 'system' : via); },
+    onText: (t) => { setText(bubble.querySelector('.text'), 'assistant', t); if (current === 'chat') scrollDown(); },
+    onSwitch: (via, note) => { switched = true; tagBubble(bubble, via, note); setText(bubble.querySelector('.text'), 'assistant', '…'); },
+  }, opts);
+  setText(bubble.querySelector('.text'), 'assistant', result.text || '(no answer)');
+  if (!switched) tagBubble(bubble, result.via, result.why);
+  if (result.via === 'memory') renderMemories();
+  if (!opts.voice && settings.speak && result.via !== 'system') speak(result.text);
+  setBusy(false); scrollDown(); renderStatus();
+  return result;
 }
 
-// ---------- Settings sheet ----------
-function openSettings() {
-  $('#sheet').hidden = false;
-  $('#apiKey').value = settings.apiKey;
-  $('#claudeModel').value = settings.claudeModel;
-  $('#localModel').value = settings.localModel;
-  $('#wifiOnly').checked = settings.wifiOnly;
-  $('#speak').checked = settings.speak;
-  $('#userName').value = settings.name;
-  renderDownload(); renderMemories();
-}
-function closeSettings() { $('#sheet').hidden = true; renderBrainStatus(); }
+const autosize = () => { const q = $('#q'); q.style.height = 'auto'; q.style.height = Math.min(q.scrollHeight, 140) + 'px'; };
+$('#form').addEventListener('submit', (e) => { e.preventDefault(); const q = $('#q').value; $('#q').value = ''; autosize(); send(q); });
+$('#q').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('#form').requestSubmit(); } });
+$('#q').addEventListener('input', autosize);
+$('#chatBack').onclick = () => show('home');
+$('#chatMic').onclick = () => openVoice();
+document.querySelectorAll('.mode button').forEach((b) => {
+  b.classList.toggle('active', b.dataset.mode === settings.mode);
+  b.onclick = () => {
+    settings.mode = b.dataset.mode; saveSettings();
+    document.querySelectorAll('.mode button').forEach((x) => x.classList.toggle('active', x === b));
+  };
+});
 
-function renderMemories() {
-  const ul = $('#memList');
-  if (!ul) return;
-  ul.innerHTML = '';
-  if (!memories.length) { const li = document.createElement('li'); li.className = 'muted'; li.textContent = 'Nothing yet. Say "remember that…" in the chat.'; ul.appendChild(li); return; }
-  memories.forEach((m, i) => {
-    const li = document.createElement('li');
-    const span = document.createElement('span'); span.textContent = m.text;
-    const b = document.createElement('button'); b.className = 'link'; b.textContent = 'Forget';
-    b.onclick = () => { memories.splice(i, 1); saveMemories(); renderMemories(); };
-    li.append(span, b); ul.appendChild(li);
-  });
+// ---------- Voice ----------
+const STATE_TEXT = { listening: 'Listening…', hearing: 'Listening…', thinking: 'Thinking…', speaking: 'Speaking (tap to interrupt)', idle: 'Tap the mic to talk', error: '' };
+let voiceState = 'idle';
+const voice = createVoice({
+  onState: (state, detail) => {
+    voiceState = state;
+    const orb = $('#vOrb');
+    orb.classList.toggle('think', state === 'thinking');
+    orb.classList.toggle('breathe', state === 'speaking' || state === 'idle' || state === 'error');
+    if (state !== 'hearing' && state !== 'listening') orb.style.transform = '';
+    $('#vState').textContent = (state === 'error' || state === 'idle') && detail ? detail : STATE_TEXT[state];
+    if (state === 'listening') $('#vHeard').textContent = '';
+    if (state === 'speaking') $('#vReply').innerHTML = md(detail || '');
+    if (state === 'thinking') $('#vReply').textContent = '';
+    const live = state !== 'idle' && state !== 'error';
+    $('#vMic').classList.toggle('stop', live);
+    $('#vMic').setAttribute('aria-label', live ? 'Stop' : 'Start talking');
+  },
+  onLevel: (v) => { $('#vOrb').style.transform = `scale(${1 + v * 0.18})`; },
+  onPartial: (t) => { $('#vHeard').textContent = t; },
+  ask: async (text) => {
+    const r = await send(text, { voice: true });
+    return r ? r.text : '';
+  },
+});
+function openVoice() {
+  show('voice');
+  $('#vHeard').textContent = ''; $('#vReply').textContent = '';
+  voice.start();
 }
+function closeVoice() { voice.stop(); show(['chat', 'home', 'settings'].includes(previous) ? previous : 'home'); }
+$('#vClose').onclick = closeVoice;
+$('#vMic').onclick = () => {
+  if (!voice.active) return voice.start();
+  if (voiceState === 'speaking') { stopSpeaking(); window.jarvisVoiceEvent?.({ type: 'spoken' }); return; }
+  voice.stop();
+};
 
-// ---------- Model download (native DownloadManager, resumes on bad connections) ----------
-let pollTimer = null;
-function renderDownload() {
-  const box = $('#dl');
-  if (!box) return;
-  const m = LOCAL_MODELS[settings.localModel];
-  const btn = $('#dlBtn'), del = $('#delBtn'), info = $('#dlInfo'), bar = $('#dlBar');
-  if (!Native) { info.textContent = 'Downloads work in the installed Android app.'; btn.hidden = true; del.hidden = true; return; }
-  const st = JSON.parse(Native.downloadStatus(m.file));
-  del.hidden = !hasLocalFile(m.file);
-  if (hasLocalFile(m.file)) {
-    info.textContent = `${m.name} is on your phone. Works offline.`; btn.hidden = true; bar.style.width = '100%';
-  } else if (st.state === 'running' || st.state === 'pending' || st.state === 'paused') {
-    const pct = st.total > 0 ? Math.floor((st.done / st.total) * 100) : 0;
-    bar.style.width = pct + '%';
-    info.textContent = st.state === 'paused' ? `Paused at ${pct}% (waiting for ${settings.wifiOnly ? 'Wi-Fi' : 'a connection'}). It will resume by itself.` : `Downloading ${m.name}: ${pct}% (${mb(st.done)} of ${mb(st.total)})`;
-    btn.hidden = false; btn.textContent = 'Cancel download';
-    btn.onclick = () => { Native.cancelDownload(m.file); renderDownload(); };
-    if (!pollTimer) pollTimer = setInterval(() => { renderDownload(); }, 1000);
-    return;
-  } else {
-    info.textContent = st.state === 'failed' ? `Download failed (${st.reason}). Tap to try again.` : `${m.name}, ${m.size}. ${settings.wifiOnly ? 'Downloads on Wi-Fi only.' : 'Uses mobile data if no Wi-Fi.'}`;
-    bar.style.width = '0%';
-    btn.hidden = false; btn.textContent = 'Download';
-    btn.onclick = () => { Native.startDownload(m.url, m.file, settings.wifiOnly); renderDownload(); };
-  }
-  if (pollTimer) { clearInterval(pollTimer); pollTimer = null; if (hasLocalFile(m.file)) { toast('Phone brain downloaded.'); loadLocal(); } }
-}
-const mb = (b) => (b > 0 ? Math.round(b / 1048576) + ' MB' : '?');
-
-// ---------- Wire up ----------
+// ---------- Settings ----------
 {
   const sel = $('#claudeModel');
   for (const [id, label] of Object.entries(CLAUDE_MODELS)) sel.add(new Option(label, id));
   const ls = $('#localModel');
   for (const [id, m] of Object.entries(LOCAL_MODELS)) ls.add(new Option(`${m.name}, ${m.size}`, id));
-
-  $('#form').addEventListener('submit', (e) => { e.preventDefault(); const q = $('#q').value; $('#q').value = ''; autosize(); send(q); });
-  $('#q').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('#form').requestSubmit(); } });
-  const autosize = () => { const q = $('#q'); q.style.height = 'auto'; q.style.height = Math.min(q.scrollHeight, 140) + 'px'; };
-  $('#q').addEventListener('input', autosize);
-
-  document.querySelectorAll('.mode button').forEach((b) => {
-    b.classList.toggle('active', b.dataset.mode === settings.mode);
-    b.onclick = () => {
-      settings.mode = b.dataset.mode; saveSettings();
-      document.querySelectorAll('.mode button').forEach((x) => x.classList.toggle('active', x === b));
-    };
-  });
-
-  $('#openSettings').onclick = openSettings;
-  $('#closeSettings').onclick = closeSettings;
-  $('#apiKey').onchange = (e) => { settings.apiKey = e.target.value.trim(); saveSettings(); };
-  $('#claudeModel').onchange = (e) => { settings.claudeModel = e.target.value; saveSettings(); };
-  $('#localModel').onchange = (e) => { settings.localModel = e.target.value; saveSettings(); local.ready = false; renderDownload(); if (hasLocalFile(LOCAL_MODELS[settings.localModel].file)) loadLocal(); };
-  $('#wifiOnly').onchange = (e) => { settings.wifiOnly = e.target.checked; saveSettings(); renderDownload(); };
-  $('#speak').onchange = (e) => { settings.speak = e.target.checked; saveSettings(); };
-  $('#userName').onchange = (e) => { settings.name = e.target.value.trim(); saveSettings(); };
-  $('#delBtn').onclick = async () => {
-    const m = LOCAL_MODELS[settings.localModel];
-    if (local.wllama) { try { await local.wllama.exit(); } catch {} }
-    local.ready = false; local.wllama = null;
-    Native.deleteModel(m.file); renderDownload(); renderBrainStatus();
-  };
-  $('#testKey').onclick = async () => {
-    settings.apiKey = $('#apiKey').value.trim(); saveSettings();
-    $('#keyInfo').textContent = 'Testing…';
-    try {
-      const client = new Anthropic({ apiKey: settings.apiKey, dangerouslyAllowBrowser: true });
-      await client.models.retrieve(settings.claudeModel);
-      $('#keyInfo').textContent = 'Key works. Claude is connected.';
-    } catch (e) { $('#keyInfo').textContent = friendlyClaudeError(e); }
-  };
-  $('#clearChat').onclick = () => { history = []; saveHistory(); renderHistory(); toast('Chat cleared. Memories kept.'); };
-
-  window.addEventListener('online', () => renderBrainStatus());
-  window.addEventListener('offline', () => renderBrainStatus());
-  window.jarvisNetworkChanged = () => renderBrainStatus(); // called by native code
-
-  renderHistory();
-  renderBrainStatus();
-  if (!settings.apiKey && !hasLocalFile(LOCAL_MODELS[settings.localModel].file)) openSettings();
-  else loadLocal();
 }
+function openSettings() {
+  const a = account() || {};
+  $('#apiKey').value = settings.apiKey;
+  $('#claudeModel').value = settings.claudeModel;
+  $('#localModel').value = settings.localModel;
+  $('#wifiOnly').checked = settings.wifiOnly;
+  $('#speak').checked = settings.speak;
+  $('#userName').value = a.name || '';
+  $('#autoLock').value = String(a.autoLock ?? 60);
+  const st = biometricStatus();
+  $('#bioToggle').checked = !!a.bio && st === 'ok';
+  $('#bioToggle').disabled = st !== 'ok';
+  $('#bioNote').textContent = st === 'ok' ? 'Uses the fingerprint or face set up on your phone. Your PIN always works too.'
+    : st === 'none_enrolled' ? 'Add a fingerprint or face in your phone\'s Settings > Security first.' : 'This phone doesn\'t offer fingerprint or face unlock to apps.';
+  $('#ver').textContent = 'Jarvis v2 · your data stays on this phone';
+  renderDownload(); renderMemories();
+}
+$('#setBack').onclick = () => show('home');
+$('#apiKey').onchange = (e) => { settings.apiKey = e.target.value.trim(); saveSettings(); renderStatus(); };
+$('#claudeModel').onchange = (e) => { settings.claudeModel = e.target.value; saveSettings(); };
+$('#localModel').onchange = async (e) => {
+  settings.localModel = e.target.value; saveSettings();
+  await unloadLocal(); renderDownload();
+  if (hasLocalFile()) loadLocal();
+};
+$('#wifiOnly').onchange = (e) => { settings.wifiOnly = e.target.checked; saveSettings(); renderDownload(); };
+$('#speak').onchange = (e) => { settings.speak = e.target.checked; saveSettings(); };
+$('#userName').onchange = (e) => {
+  const name = e.target.value.trim(); if (!name) return;
+  setAccount({ ...account(), name }); settings.name = name; saveSettings();
+};
+$('#autoLock').onchange = (e) => setAccount({ ...account(), autoLock: Number(e.target.value) });
+$('#bioToggle').onchange = async (e) => {
+  if (e.target.checked) {
+    const r = await biometricUnlock('Turn on quick unlock', 'Confirm it\'s you');
+    if (!r.ok) { e.target.checked = false; toast('Not confirmed, so fingerprint/face unlock stays off.'); return; }
+  }
+  setAccount({ ...account(), bio: e.target.checked });
+  toast(e.target.checked ? 'Fingerprint/face unlock is on.' : 'Fingerprint/face unlock is off. Your PIN still works.');
+};
+$('#changePin').onclick = async () => {
+  const cur = await dialog({
+    title: 'Change PIN', body: 'First, enter your current PIN.', field: 'Current PIN',
+    actions: [{ label: 'Next', value: 'ok', check: async (v) => ((await checkPin(v)) ? null : lockoutLeft() ? `Too many tries. Wait ${lockoutLeft()} seconds.` : 'That PIN is wrong.') }, { label: 'Cancel', kind: 'ghost', value: null }],
+  });
+  if (cur.value !== 'ok') return;
+  const next = await dialog({
+    title: 'New PIN', body: 'Choose 4 to 6 numbers.', field: 'New PIN',
+    actions: [{ label: 'Save PIN', value: 'ok', check: (v) => (/^\d{4,6}$/.test(v) ? null : 'Use 4 to 6 numbers.') }, { label: 'Cancel', kind: 'ghost', value: null }],
+  });
+  if (next.value !== 'ok') return;
+  await changePin(next.input);
+  setAccount({ ...account(), pinLen: next.input.length });
+  toast('PIN changed.');
+};
+$('#testKey').onclick = async () => {
+  settings.apiKey = $('#apiKey').value.trim(); saveSettings();
+  $('#keyInfo').textContent = 'Testing…';
+  try { await claudeClient().models.retrieve(settings.claudeModel); $('#keyInfo').textContent = 'Key works. Claude is connected.'; }
+  catch (e) { $('#keyInfo').textContent = friendlyClaudeError(e); }
+  renderStatus();
+};
+$('#clearChat').onclick = async () => {
+  const r = await dialog({ title: 'Clear chat history?', body: 'Your memories are kept.', actions: [{ label: 'Clear chats', kind: 'danger', value: 'y' }, { label: 'Cancel', kind: 'ghost', value: null }] });
+  if (r.value) { chat.history = []; chat.save(); toast('Chat cleared. Memories kept.'); }
+};
+$('#resetAll').onclick = async () => {
+  const r = await dialog({
+    title: 'Reset Jarvis?', body: 'This erases your account, chats, memories and Claude key on this phone. A downloaded phone brain is kept.',
+    actions: [{ label: 'Erase everything', kind: 'danger', value: 'y' }, { label: 'Cancel', kind: 'ghost', value: null }],
+  });
+  if (r.value) { eraseEverything(); location.reload(); }
+};
+
+function renderMemories() {
+  const ul = $('#memList');
+  ul.innerHTML = '';
+  if (!mem.list.length) { const li = document.createElement('li'); li.className = 'muted'; li.textContent = 'Nothing yet. Say "remember that…" to add one.'; ul.appendChild(li); return; }
+  mem.list.forEach((m, i) => {
+    const li = document.createElement('li');
+    const span = document.createElement('span'); span.textContent = m.text;
+    const b = document.createElement('button'); b.className = 'link red'; b.textContent = 'Forget';
+    b.onclick = () => { mem.list.splice(i, 1); mem.save(); renderMemories(); };
+    li.append(span, b); ul.appendChild(li);
+  });
+}
+
+// ---------- Model download (Android DownloadManager, resumes on bad connections) ----------
+const mb = (b) => (b > 0 ? Math.round(b / 1048576) + ' MB' : '?');
+function renderDownload() {
+  const m = currentLocalModel();
+  const btn = $('#dlBtn'), del = $('#delBtn'), info = $('#dlInfo'), bar = $('#dlBar');
+  if (!Native) { info.textContent = 'Downloads work in the installed Android app.'; btn.hidden = true; del.hidden = true; return; }
+  const st = dlState();
+  const have = hasLocalFile();
+  const running = isRunning(st);
+  del.hidden = !have;
+  if (have) {
+    info.textContent = `${m.name} is on your phone. Works offline.`; btn.hidden = true; bar.style.width = '100%';
+  } else if (running) {
+    const pct = dlPct(st);
+    bar.style.width = pct + '%';
+    info.textContent = st.state === 'paused' ? `Paused at ${pct}% (waiting for ${settings.wifiOnly ? 'Wi-Fi' : 'a connection'}). It resumes by itself.` : `Downloading: ${pct}% (${mb(st.done)} of ${mb(st.total)})`;
+    btn.hidden = false; btn.textContent = 'Cancel download'; btn.className = 'btn ghost inline';
+    btn.onclick = () => { Native.cancelDownload(m.file); renderDownload(); };
+  } else {
+    info.textContent = st.state === 'failed' ? `Download failed (${st.reason}). Tap to try again.` : `${m.name}, ${m.size}. ${settings.wifiOnly ? 'Downloads on Wi-Fi only.' : 'Uses mobile data if no Wi-Fi.'}`;
+    bar.style.width = '0%';
+    btn.hidden = false; btn.textContent = 'Download'; btn.className = 'btn inline';
+    btn.onclick = () => { Native.startDownload(m.url, m.file, settings.wifiOnly); renderDownload(); };
+  }
+  if (running && !pollTimer) pollTimer = setInterval(() => { renderDownload(); renderStatus(); }, 1000);
+  if (!running && pollTimer) {
+    clearInterval(pollTimer); pollTimer = null;
+    if (have) { toast('Phone brain downloaded.'); loadLocal(); }
+  }
+}
+$('#delBtn').onclick = async () => {
+  const r = await dialog({ title: 'Delete the phone brain?', body: 'Jarvis will need Claude (and internet) until you download it again.', actions: [{ label: 'Delete', kind: 'danger', value: 'y' }, { label: 'Cancel', kind: 'ghost', value: null }] });
+  if (!r.value) return;
+  await unloadLocal(); Native.deleteModel(currentLocalModel().file); renderDownload(); renderStatus();
+};
+
+// ---------- Start ----------
+buildKeypad();
+if (!account()) {
+  if (settings.name) $('#suName').value = settings.name; // carried over from v1
+  show('landing');
+} else {
+  lock();
+}
+renderDownload();
